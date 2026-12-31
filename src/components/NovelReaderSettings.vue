@@ -277,11 +277,11 @@ function setNum(k: string, e: Event) {
 .novel-reset{padding:2px 4px}
 .novel-reset-btn{flex:1;border:1px solid rgba(90,60,60,.25);background:transparent;color:inherit;border-radius:999px;padding:7px;font-size:12.5px;min-height:32px}
 /* 深色对应版 */
-:global(:root[data-theme="dark"]) .iface{color:#f0e9e8}
-:global(:root[data-theme="dark"]) .iface-card{background:#2c2224}
-:global(:root[data-theme="dark"]) .iface-label{color:#b8a9a9}
-:global(:root[data-theme="dark"]) .miuix input[type=range]::-webkit-slider-runnable-track{background:#3d2c2f}
-:global(:root[data-theme="dark"]) .miuix input[type=range]::-moz-range-track{background:#3d2c2f}
-:global(:root[data-theme="dark"]) .iface-switch{background:#3d2c2f}
-:global(:root[data-theme="dark"]) .iface-switch::after{background:#d8cccc}
+:global(.novel-interface-sheet.dark) .iface{color:#f0e9e8}
+:global(.novel-interface-sheet.dark) .iface-card{background:#2c2224}
+:global(.novel-interface-sheet.dark) .iface-label{color:#b8a9a9}
+:global(.novel-interface-sheet.dark) .miuix input[type=range]::-webkit-slider-runnable-track{background:#3d2c2f}
+:global(.novel-interface-sheet.dark) .miuix input[type=range]::-moz-range-track{background:#3d2c2f}
+:global(.novel-interface-sheet.dark) .iface-switch{background:#3d2c2f}
+:global(.novel-interface-sheet.dark) .iface-switch::after{background:#d8cccc}
 </style>

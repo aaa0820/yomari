@@ -45,7 +45,8 @@ type AnyObj = any;
 export interface LegadoSourceJson {
   bookSourceName: string;
   bookSourceUrl: string;
-  bookSourceType?: number;
+  bookSourceType?: number | string;
+  enabled?: boolean;
   bookSourceGroup?: string;
   bookSourceComment?: string;
   header?: string;
@@ -59,7 +60,7 @@ export interface LegadoSourceJson {
   ruleContent?: AnyObj;
   jsLib?: string;
   enabledExplore?: boolean;
-  /** 网页登录地址（Legado loginUrl）：有它才显示「网页登录」入口 */
+  /** 网页登录地址（Legado loginUrl）：URL 直接打开；JS 函数/loginUi 退回源站主页手动登录 */
   loginUrl?: string;
   /** 登录表单 UI 定义（Legado loginUi）：本宿主不渲染表单，统一走 WebView 登录 */
   loginUi?: string;
@@ -115,7 +116,7 @@ export function parseLegadoJsonList(code: string): LegadoImportParse | null {
       invalid++;
       continue;
     }
-    if (typeof x.bookSourceType === "number" && x.bookSourceType !== 0) {
+    if (x.bookSourceType != null && Number(x.bookSourceType) !== 0) {
       skippedType++;
       continue;
     }
@@ -3014,7 +3015,17 @@ export function legadoWebLoginInfo(
   source: LegadoSourceJson,
 ): { url: string; userAgent: string; name: string } | null {
   const raw = (source.loginUrl ?? "").trim();
-  if (!raw) return null;
+  // 很多书源 loginUrl 写的是 JS 登录函数（@js:/function/=>）或只给 loginUi
+  // 表单，旧逻辑解析不出 URL 就完全不给入口，用户以为不支持登录。
+  // 这类源退回打开源站主页，用户在网页里自己点登录，cookie 同样回填。
+  const looksLikeUrl = /^(https?:\/\/|\/|\.\/)/.test(raw)
+    && !/[\s;{}]|=>|@js:/.test(raw);
+  if (!looksLikeUrl) {
+    if (!raw && !(source.loginUi ?? "").trim()) return null;
+    try {
+      return { url: new URL(source.bookSourceUrl).href, userAgent: "", name: source.bookSourceName };
+    } catch { return null; }
+  }
   let url = raw;
   try { url = new URL(raw, source.bookSourceUrl).href; } catch { return null; }
   // userAgent 恒空：WebView 不再塞源 header 的桌面 UA。桌面 UA 在安卓
@@ -3051,6 +3062,43 @@ export function setLegadoWebCookies(
 export function legadoHasCookies(source: LegadoSourceJson): boolean {
   const state = sourceState(source);
   return [...state.cookies.values()].some((v) => v.trim().length > 0);
+}
+
+/** 备份用：导出全部 Legado 源登录态/变量（key=bookSourceUrl） */
+export function exportLegadoStates(): Record<string, unknown> {
+  const out: Record<string, unknown> = {};
+  try {
+    for (let i = 0; i < localStorage.length; i++) {
+      const k = localStorage.key(i);
+      if (!k?.startsWith("manga-reader:legado-state:")) continue;
+      try { out[k.slice("manga-reader:legado-state:".length)] = JSON.parse(localStorage.getItem(k) ?? "null"); } catch { /* 坏条目跳过 */ }
+    }
+  } catch { /* 存储不可用 */ }
+  return out;
+}
+
+/** 备份恢复：整体替换 Legado 登录态（备份里没有的旧登录态清掉，不复活） */
+export function replaceLegadoStates(states: Record<string, unknown>) {
+  try {
+    const old: string[] = [];
+    for (let i = 0; i < localStorage.length; i++) {
+      const k = localStorage.key(i);
+      if (k?.startsWith("manga-reader:legado-state:")) old.push(k);
+    }
+    for (const k of old) localStorage.removeItem(k);
+    for (const [url, v] of Object.entries(states)) {
+      if (v && typeof v === "object") {
+        localStorage.setItem(`manga-reader:legado-state:${url}`, JSON.stringify(v));
+      }
+    }
+  } catch { /* 配额失败由上层步骤报告 */ throw new Error("Legado 登录态保存失败：本地存储空间不足"); }
+  sourceStates.clear();
+}
+
+/** 删源时清该源登录态/变量，装回同地址源不复活旧 cookie */
+export function clearLegadoState(bookSourceUrl: string) {
+  sourceStates.delete(bookSourceUrl);
+  try { localStorage.removeItem(`manga-reader:legado-state:${bookSourceUrl}`); } catch { /* ignore */ }
 }
 
 /** 清除该源全部 cookie（登录态/验证 cookie 一起清） */

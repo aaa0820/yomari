@@ -388,26 +388,26 @@ function askClear() {
 </template>
 
 <style scoped>
-.stats2-page { background: #f2f3f5; min-height: 100dvh; padding-bottom: 28px; }
+.stats2-page { background: var(--bg); color: var(--text); min-height: 100dvh; padding-bottom: 28px; }
 .stats2-head { position: relative; display: flex; align-items: center; gap: 6px; padding: calc(14px + var(--safe-top)) 0 10px; }
 .stats2-head h1 { font-size: 24px; font-weight: 700; margin: 0; }
 .stats2-head-spacer { flex: 1; }
 .stats2-back, .stats2-icon-btn { border: 0; background: none; color: inherit; padding: 6px; cursor: pointer; }
-.stats2-menu { position: absolute; right: 0; top: calc(52px + var(--safe-top)); z-index: 5; background: #fff; border-radius: 14px; box-shadow: 0 10px 32px rgba(0,0,0,.16); padding: 6px; min-width: 150px; }
+.stats2-menu { position: absolute; right: 0; top: calc(52px + var(--safe-top)); z-index: 5; background: var(--surface); border-radius: 14px; box-shadow: 0 10px 32px rgba(0,0,0,.16); padding: 6px; min-width: 150px; }
 .stats2-menu button { display: flex; justify-content: space-between; width: 100%; border: 0; background: none; padding: 10px 12px; font-size: 14px; border-radius: 10px; cursor: pointer; color: inherit; }
 .stats2-menu button.on { color: #2f7bff; font-weight: 650; }
 .stats2-menu button.danger { color: #d93a3a; }
 .stats2-menu small { color: #9aa0a8; }
-.stats2-periods { display: flex; background: #e8eaed; border-radius: 12px; padding: 3px; }
-.stats2-periods button { flex: 1; border: 0; background: none; padding: 7px 0; font-size: 14px; border-radius: 9px; color: #555b63; cursor: pointer; }
-.stats2-periods button.on { background: #fff; color: #111; font-weight: 650; box-shadow: 0 1px 4px rgba(0,0,0,.1); }
+.stats2-periods { display: flex; background: var(--surface-2); border-radius: 12px; padding: 3px; }
+.stats2-periods button { flex: 1; border: 0; background: none; padding: 7px 0; font-size: 14px; border-radius: 9px; color: var(--muted); cursor: pointer; }
+.stats2-periods button.on { background: var(--surface); color: var(--text); font-weight: 650; box-shadow: 0 1px 4px rgba(0,0,0,.1); }
 .stats2-datebar { display: flex; align-items: center; justify-content: space-between; padding: 12px 2px; }
 .stats2-datebar strong { font-size: 15px; }
 .stats2-datebar button { border: 0; background: none; padding: 4px 8px; cursor: pointer; color: inherit; }
 .stats2-datebar button:disabled { opacity: .25; }
-.stats2-card { background: #fff; border-radius: 18px; padding: 18px; margin-bottom: 14px; }
+.stats2-card { background: var(--surface); border-radius: 18px; padding: 18px; margin-bottom: 14px; }
 .stats2-card-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 14px; color: #9aa0a8; }
-.stats2-card-head h2 { font-size: 17px; font-weight: 700; margin: 0; color: #111; }
+.stats2-card-head h2 { font-size: 17px; font-weight: 700; margin: 0; color: var(--text); }
 .stats2-card-foot { color: #9aa0a8; font-size: 12px; margin: 14px 0 0; }
 .stats2-empty { color: #b6bcc4; text-align: center; padding: 26px 0; margin: 0; font-size: 13px; }
 .stats2-metrics { display: grid; grid-template-columns: 1fr 1fr; gap: 22px 18px; }
@@ -420,7 +420,7 @@ function askClear() {
 .stats2-yaxis { display: flex; flex-direction: column; justify-content: space-between; height: 130px; color: #9aa0a8; font-size: 10.5px; text-align: right; padding-bottom: 18px; box-sizing: border-box; }
 .stats2-bars { flex: 1; display: flex; align-items: flex-end; gap: 3px; }
 .stats2-bar-col { flex: 1; display: flex; flex-direction: column; align-items: center; gap: 4px; min-width: 0; }
-.stats2-bar-track { height: 112px; width: 100%; display: flex; align-items: flex-end; justify-content: center; border-bottom: 1px solid #eceef1; }
+.stats2-bar-track { height: 112px; width: 100%; display: flex; align-items: flex-end; justify-content: center; border-bottom: 1px solid var(--divider); }
 .stats2-bar { width: min(16px, 80%); background: #2f7bff; border-radius: 3px 3px 0 0; }
 .stats2-bar-col span { color: #9aa0a8; font-size: 10.5px; height: 14px; }
 .stats2-cloud { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: center; gap: 8px 16px; padding: 18px 4px 6px; color: #2f6fd6; font-weight: 650; text-align: center; }
@@ -429,19 +429,19 @@ function askClear() {
 .stats2-rank-no.top1 { color: #e8a812; font-weight: 750; }
 .stats2-rank-no.top2 { color: #a8adb5; font-weight: 700; }
 .stats2-rank-no.top3 { color: #c98a4b; font-weight: 700; }
-.stats2-rank-cover { position: relative; width: 44px; height: 60px; border-radius: 6px; overflow: hidden; flex: none; background: #eceef1; }
+.stats2-rank-cover { position: relative; width: 44px; height: 60px; border-radius: 6px; overflow: hidden; flex: none; background: var(--surface-2); }
 .stats2-rank-cover :deep(img) { width: 100%; height: 100%; object-fit: cover; display: block; }
 .stats2-rank-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 3px; }
 .stats2-rank-title { font-weight: 650; font-size: 15px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .stats2-rank-main small, .stats2-rank-side small { color: #9aa0a8; font-size: 12px; }
-.stats2-rank-bar { height: 5px; background: #edf1f7; border-radius: 3px; margin-top: 5px; overflow: hidden; }
+.stats2-rank-bar { height: 5px; background: var(--surface-2); border-radius: 3px; margin-top: 5px; overflow: hidden; }
 .stats2-rank-bar i { display: block; height: 100%; background: #2f7bff; border-radius: 3px; }
 .stats2-rank-side { display: flex; flex-direction: column; align-items: flex-end; gap: 3px; flex: none; }
 .stats2-rank-side strong { font-size: 15px; }
 .stats2-hours { display: flex; align-items: flex-end; gap: 2px; }
 .stats2-hour-col { flex: 1; display: flex; flex-direction: column; align-items: center; gap: 4px; }
-.stats2-hour-track { height: 84px; width: 100%; display: flex; align-items: flex-end; justify-content: center; border-bottom: 1px solid #eceef1; }
-.stats2-hour-bar { width: min(10px, 85%); background: #d7dbe1; border-radius: 2px 2px 0 0; }
+.stats2-hour-track { height: 84px; width: 100%; display: flex; align-items: flex-end; justify-content: center; border-bottom: 1px solid var(--divider); }
+.stats2-hour-bar { width: min(10px, 85%); background: var(--surface-3); border-radius: 2px 2px 0 0; }
 .stats2-hour-bar.peak { background: #2f7bff; }
 .stats2-hour-col span { color: #9aa0a8; font-size: 10px; height: 13px; }
 .stats2-hour-stats { display: grid; grid-template-columns: repeat(4, 1fr); gap: 10px; margin-top: 14px; }

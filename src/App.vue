@@ -371,6 +371,7 @@ async function maybeAutoBackup() {
 }
 
 onMounted(async () => {
+  if (lockState.corrupt) showToast("隐私锁记录已损坏，锁未生效。请到「我的 → 屏蔽与隐私」重新设置密码");
   // 首屏后空闲只预加载阅读路径（详情/漫画阅读/小说阅读），进书不闪；
   // 设置/源管理/搜索等低频页按需加载，不在空闲期白解析 ~126KB JS 抢主线程
   const idle = (window as any).requestIdleCallback as ((cb: () => void) => void) | undefined;
@@ -395,6 +396,7 @@ onMounted(async () => {
   // 切回前台时同样补查（App 在后台被挂起期间不会自己查）
   if (!lockState.locked && !welcomeState.show) maybeAutoCheckShelfUpdates(showToast);
   document.addEventListener("visibilitychange", onVisibilityForAutoCheck);
+  window.addEventListener("yomari:storage-full", onStorageFull);
   window.addEventListener("keydown", onKeydown);
   if (isTauri && isAndroid) {
     try {
@@ -407,6 +409,9 @@ onMounted(async () => {
   }
   installHistoryTrap();
 });
+function onStorageFull() {
+  showToast("本地存储空间不足，刚才的修改可能没保存。请到「我的 → 存储与缓存」清理缓存");
+}
 function onVisibilityForAutoCheck() {
   if (document.visibilityState === "visible") {
     // 回前台保持沉浸：原生状态可能被系统重置，强制重新下发
@@ -418,6 +423,7 @@ function onVisibilityForAutoCheck() {
 }
 onBeforeUnmount(() => {
   document.removeEventListener("visibilitychange", onVisibilityForAutoCheck);
+  window.removeEventListener("yomari:storage-full", onStorageFull);
   window.removeEventListener("popstate", onPopState);
   window.removeEventListener("keydown", onKeydown);
   void nativeBackListener?.unregister().catch(() => {});

@@ -1044,6 +1044,7 @@ function openDb(): Promise<IDBDatabase> {
       };
       req.onsuccess = () => resolve(req.result);
       req.onerror = () => reject(new Error(`打开本地书库失败：${req.error?.message ?? "未知错误"}`));
+      req.onblocked = () => reject(new Error("本地书库被其他页面占用，请关掉其他 Yomari 页面后重试"));
     });
     dbPromise.catch(() => {
       dbPromise = null;

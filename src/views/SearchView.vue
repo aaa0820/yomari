@@ -8,6 +8,7 @@ import type { MangaSummary } from "../types";
 import MangaCard from "../components/MangaCard.vue";
 import Icon from "../components/Icon.vue";
 import { coverBlurred, filterByPrivacy } from "../privacy";
+import { openWebLogin, storedSourceForId, webLoginTarget } from "../webLogin";
 import {
   addSavedSearch,
   ALL_SEARCH_SOURCE_ID,
@@ -58,6 +59,21 @@ const currentDescription = computed(
 );
 const descriptionLong = computed(() => currentDescription.value.length > 90);
 const keyword = ref(props.initialKeyword ?? "");
+const webLoginBusy = ref(false);
+function canWebLoginSource(id: string): boolean {
+  const st = storedSourceForId(id);
+  return !!st && !!webLoginTarget(st);
+}
+async function doWebLoginSource(id: string, retry: () => void) {
+  const st = storedSourceForId(id);
+  if (!st || webLoginBusy.value) return;
+  webLoginBusy.value = true;
+  try {
+    const r = await openWebLogin(st);
+    if (r && r.count > 0) retry();
+  } catch { /* 登录失败保留原错误，可重试 */ }
+  finally { webLoginBusy.value = false; }
+}
 
 /* ---------- 单源搜索 ---------- */
 const results = ref<MangaSummary[]>([]);
@@ -376,6 +392,7 @@ onMounted(runSearch);
         <div v-else-if="g.status === 'error'" class="agg-group-empty agg-group-error-row">
           <span>{{ g.error }}</span>
           <button class="btn-tonal agg-retry" @click="retryGroup(g)">重试</button>
+          <button v-if="canWebLoginSource(g.sourceId)" class="btn-tonal agg-retry" :disabled="webLoginBusy" @click="doWebLoginSource(g.sourceId, () => retryGroup(g))">网页登录</button>
         </div>
       </section>
 
@@ -404,6 +421,7 @@ onMounted(runSearch);
       <div class="empty-title">加载失败</div>
       <p>{{ error }}</p>
       <button class="btn-tonal" @click="runSearch">重试</button>
+      <button v-if="canWebLoginSource(sourceId)" class="btn-tonal" :disabled="webLoginBusy" @click="doWebLoginSource(sourceId, () => runSearch())">网页登录</button>
     </div>
 
     <div v-else-if="visibleResults.visible.length === 0" class="empty-state">

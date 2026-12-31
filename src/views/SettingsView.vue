@@ -2296,7 +2296,8 @@ const groups = computed<{ title: string; rows: MenuRow[] }[]>(() => [
       </template>
     </template>
 
-    <!-- 确认弹窗 -->
+    <!-- 确认弹窗：Teleport 到 body，否则在 route-stage 内被舞台外底栏压住、底栏还能点 -->
+    <Teleport to="body">
     <div v-if="confirmState" class="set-confirm-mask" @click.self="confirmState = null; settlePullConfirm(false)">
       <div class="set-confirm" role="alertdialog" :aria-label="confirmState.title">
         <h2>{{ confirmState.title }}</h2>
@@ -2313,6 +2314,7 @@ const groups = computed<{ title: string; rows: MenuRow[] }[]>(() => [
         </div>
       </div>
     </div>
+    </Teleport>
 
     <div v-if="toast" class="app-toast">{{ toast }}</div>
   </div>

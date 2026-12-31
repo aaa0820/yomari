@@ -294,10 +294,12 @@ function cfBgStyle(rgb: string) {
     "--cf-rgb": c,
     background:
       // 光晕并入同一层渐变栈，不再用两个超大伪元素层单独动画
-      `radial-gradient(70vmax 70vmax at 12% -18%, rgba(${c}, 0.34), rgba(${c}, 0) 65%),` +
-      `radial-gradient(55vmax 55vmax at 92% 22%, rgba(${c}, 0.24), rgba(${c}, 0) 65%),` +
-      `radial-gradient(120% 55% at 50% 0%, rgba(${c}, 0.62), rgba(${c}, 0) 70%),` +
-      `linear-gradient(180deg, rgba(${c}, 0.5) 0%, rgba(${c}, 0.2) 42%, rgba(var(--bg-rgb), 0) 78%)`,
+      // 渐变拉长到整屏、多停靠点平滑衰减：旧版径向层在 55% 高处收边 +
+      // 线性层 78% 截断，粉色到白底之间有一道横切带
+      `radial-gradient(85vmax 85vmax at 12% -18%, rgba(${c}, 0.3), rgba(${c}, 0) 70%),` +
+      `radial-gradient(70vmax 70vmax at 92% 22%, rgba(${c}, 0.2), rgba(${c}, 0) 72%),` +
+      `radial-gradient(150% 90% at 50% -10%, rgba(${c}, 0.55), rgba(${c}, 0.22) 45%, rgba(${c}, 0) 78%),` +
+      `linear-gradient(180deg, rgba(${c}, 0.46) 0%, rgba(${c}, 0.3) 30%, rgba(${c}, 0.16) 55%, rgba(${c}, 0.06) 78%, rgba(var(--bg-rgb), 0) 100%)`,
   };
 }
 

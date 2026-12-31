@@ -6,7 +6,7 @@ import {
   parseTocRulesInput,
   saveCustomTocRules,
 } from "../localNovel";
-import { isTauri } from "../platform";
+import { isAndroid, isTauri } from "../platform";
 import { setContentMode, settings } from "../store";
 import Icon from "./Icon.vue";
 import { registerBackHandler } from "../back";
@@ -163,15 +163,18 @@ async function onFiles(ev: Event) {
       <Icon name="upload" :size="17" />{{ importing ? "导入中…" : "导入本地书" }}
     </button>
 
+    <!-- Teleport 到 body：route-stage 的 isolation 会把弹层压在底栏(z40)之下 -->
+    <Teleport to="body">
     <span v-if="menuOpen || rulesOpen" class="local-import-mask" @click="toggleMenu"></span>
     <span v-if="menuOpen" class="local-import-menu" role="menu">
       <button role="menuitem" @click="pick('files')">
         <Icon name="book" :size="18" />
         <span>选择文件<small>TXT / EPUB 小说，CBZ / ZIP / 7Z / CB7 / PDF 漫画，或多选图片合成一本；可多选批量导入</small></span>
       </button>
-      <button v-if="isTauri" role="menuitem" @click="pick('folder')">
+      <!-- 安卓 WebView 不支持 webkitdirectory 文件夹选择，隐藏不占位；桌面端保留 -->
+      <button v-if="isTauri && !isAndroid" role="menuitem" @click="pick('folder')">
         <Icon name="layers" :size="18" />
-        <span>选择图片文件夹<small>子文件夹自动分章（桌面端可用）</small></span>
+        <span>选择图片文件夹<small>子文件夹自动分章</small></span>
       </button>
       <button role="menuitem" @click="openRules">
         <Icon name="layers" :size="18" />
@@ -180,9 +183,9 @@ async function onFiles(ev: Event) {
     </span>
 
     <span v-if="rulesOpen" class="local-import-menu" role="dialog" aria-label="TXT 目录规则">
-      <span style="display:flex;flex-direction:column;gap:8px;padding:8px">
-        <strong style="font-size:15px">TXT 目录规则</strong>
-        <small style="font-size:13px;line-height:1.5;color:var(--muted)">
+      <span style="display:flex;flex-direction:column;gap:8px;padding:6px">
+        <strong style="font-size:14.5px">TXT 目录规则</strong>
+        <small style="font-size:12.5px;line-height:1.5;color:var(--muted)">
           粘贴 Legado 目录规则 JSON（[{&quot;name&quot;:&quot;…&quot;,&quot;rule&quot;:&quot;…&quot;}]）或一条正则，
           保存后导入 TXT 时优先用它分章；不填则用内置默认规则（第X章/节/卷/回、序章/楔子/番外、Chapter 等自动择优）。
         </small>
@@ -217,5 +220,6 @@ async function onFiles(ev: Event) {
       </span>
     </span>
     <span v-if="toast" class="app-toast">{{ toast }}</span>
+    </Teleport>
   </span>
 </template>

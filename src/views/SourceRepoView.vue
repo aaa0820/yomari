@@ -100,11 +100,12 @@ async function addRepo() {
   await loadRepo(url);
 }
 
-/** 条目对应的已安装源：key 优先，其次源文件 URL，最后同名兜底 */
+/** 条目对应的已安装源：只认 key 或源文件 URL。同名不同源很常见，
+ *  同名兜底会认错/卸错源，宁可显示未安装。 */
 function installedOf(e: RepoEntry): StoredSource | undefined {
   const url = currentUrl.value ? repoEntryUrl(currentUrl.value, e) : "";
   return storedList.value.find((s) =>
-    (e.key && s.key === e.key) || (url && s.url === url) || s.name === e.name);
+    (e.key && s.key === e.key) || (url && s.url === url));
 }
 
 /** 版本比较：a > b 返回正数（按数字段比，非数字段忽略） */

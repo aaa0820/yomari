@@ -31,11 +31,31 @@ export interface DownloadedChapter {
 const KEY = "manga-reader:downloads";
 const QUEUE_KEY = "manga-reader:download-queue";
 
+export function sanitizeDownloads(raw: unknown): Record<string, DownloadedChapter> {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return {};
+  const out: Record<string, DownloadedChapter> = {};
+  for (const rec of Object.values(raw as Record<string, unknown>)) {
+    if (!rec || typeof rec !== "object") continue;
+    const r = rec as DownloadedChapter;
+    if (typeof r.sourceId !== "string" || typeof r.mangaId !== "string"
+      || typeof r.chapterId !== "string" || !Array.isArray(r.pages)) continue;
+    const pages = r.pages.filter((pg) => !!pg && typeof pg === "object"
+      && typeof (pg as PageImage).url === "string");
+    if (!pages.length) continue;
+    r.pages = pages;
+    r.mangaTitle = typeof r.mangaTitle === "string" ? r.mangaTitle : "";
+    r.chapterTitle = typeof r.chapterTitle === "string" ? r.chapterTitle : "";
+    r.downloadedAt = Number.isFinite(r.downloadedAt) ? r.downloadedAt : 0;
+    // key 按字段重算，错 key 记录不再查不到/重复下载
+    out[`${r.sourceId}:${r.mangaId}:${r.chapterId}`] = r;
+  }
+  return out;
+}
+
 function load(): Record<string, DownloadedChapter> {
   try {
     const raw = localStorage.getItem(KEY);
-    const v = raw ? JSON.parse(raw) : {};
-    return v && typeof v === "object" && !Array.isArray(v) ? v : {};
+    return sanitizeDownloads(raw ? JSON.parse(raw) : {});
   } catch {
     return {};
   }
@@ -124,14 +144,20 @@ function loadQueue(): { paused: boolean; tasks: DownloadTask[] } {
     const raw = localStorage.getItem(QUEUE_KEY);
     if (!raw) return { paused: false, tasks: [] };
     const v = JSON.parse(raw) as { paused?: unknown; tasks?: unknown };
-    const tasks = Array.isArray(v?.tasks) ? v.tasks.filter(isTask) : [];
+    const seenTask = new Set<string>();
+    const tasks = (Array.isArray(v?.tasks) ? v.tasks.filter(isTask) : [])
+      .filter((t) => {
+        t.key = `${t.sourceId}:${t.mangaId}:${t.chapter.id}`; // key 按字段重算
+        if (seenTask.has(t.key)) return false;
+        seenTask.add(t.key); return true;
+      });
     for (const t of tasks) {
       // 上次退出时正在下载的，回来重新排队（已缓存的页会命中本地缓存，快进）
       if (t.status === "downloading") t.status = "queued";
       if (t.status !== "queued" && t.status !== "failed") t.status = "queued";
-      t.donePages = typeof t.donePages === "number" ? t.donePages : 0;
-      t.totalPages = typeof t.totalPages === "number" ? t.totalPages : 0;
-      t.addedAt = typeof t.addedAt === "number" ? t.addedAt : Date.now();
+      t.donePages = Number.isFinite(t.donePages) ? Math.max(0, Math.floor(t.donePages)) : 0;
+      t.totalPages = Number.isFinite(t.totalPages) ? Math.max(0, Math.floor(t.totalPages)) : 0;
+      t.addedAt = Number.isFinite(t.addedAt) ? t.addedAt : Date.now();
     }
     return { paused: v?.paused === true, tasks };
   } catch {
@@ -448,8 +474,20 @@ async function runTask(task: DownloadTask) {
  */
 export function downloadChapter(args: DownloadRequest): Promise<DownloadedChapter> {
   const key = downloadKey(args.sourceId, args.mangaId, args.chapter.id);
+  if (args.sourceId === "local") return Promise.reject(new Error("本地漫画已在本机，无需下载"));
   const existing = downloads[key];
   if (existing) return Promise.resolve(existing);
+  if (cancelRequested.has(key)) {
+    // 旧任务取消中：等它结算后重新入队，不能把这次点击吞掉
+    return new Promise<DownloadedChapter>((resolve, reject) => {
+      const list = waiters.get(key) ?? [];
+      list.push({
+        resolve,
+        reject: () => { setTimeout(() => downloadChapter(args).then(resolve, reject), 0); }, // 等旧任务 finally 清取消标记
+      });
+      waiters.set(key, list);
+    });
+  }
   const task = downloadQueue.find((t) => t.key === key);
   if (task?.status === "failed") retryDownloadTask(key);
   else if (!task) enqueueDownloads([args]);
@@ -474,14 +512,17 @@ export function clearDownloads() {
  *  队列一并清空，避免恢复后还按旧队列下载。 */
 export function replaceDownloads(records: Record<string, DownloadedChapter>) {
   for (const t of [...downloadQueue]) {
-    if (t.status === "downloading") cancelRequested.add(t.key);
+    if (t.status === "downloading") {
+      cancelRequested.add(t.key);
+      settleWaiters(t.key, undefined, new Error("下载已取消"));
+    }
     else {
       removeTask(t);
       settleWaiters(t.key, undefined, new Error("下载已取消"));
     }
   }
   for (const k of Object.keys(downloads)) delete downloads[k];
-  Object.assign(downloads, records);
+  Object.assign(downloads, sanitizeDownloads(records));
   persist();
 }
 

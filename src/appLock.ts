@@ -19,17 +19,22 @@ interface LockRecord {
   updatedAt: number;
 }
 
+let lockRecordCorrupt = false;
 function loadRecord(): LockRecord | null {
   try {
     const raw = localStorage.getItem(LOCK_KEY);
     if (!raw) return null;
     const r = JSON.parse(raw) as Partial<LockRecord>;
-    if (typeof r.salt !== "string" || typeof r.hash !== "string" || !r.hash) return null;
+    if (typeof r.salt !== "string" || typeof r.hash !== "string" || !r.hash) {
+      lockRecordCorrupt = true; // 设过锁但记录损坏：不能静默当没锁
+      return null;
+    }
     const mins = [0, 1, 5, 15, -1].includes(r.autoLockMinutes as number)
       ? (r.autoLockMinutes as AutoLockMinutes)
       : 0;
     return { salt: r.salt, hash: r.hash, autoLockMinutes: mins, updatedAt: r.updatedAt ?? 0 };
   } catch {
+    lockRecordCorrupt = true;
     return null;
   }
 }
@@ -37,6 +42,8 @@ function loadRecord(): LockRecord | null {
 let record = loadRecord();
 
 export const lockState = reactive({
+  /** 锁记录损坏（设过锁但读不出）：界面要提示重设，不能假装没锁 */
+  corrupt: lockRecordCorrupt,
   enabled: !!record,
   /** 启动时若已设锁直接锁定，解锁前不渲染主界面内容 */
   locked: !!record,

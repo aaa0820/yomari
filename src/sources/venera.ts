@@ -22,7 +22,7 @@ import {
 } from "./convert";
 import type { Chapter, ChapterText, ExploreSection, MangaDetail, MangaSource, MangaSummary, PageImage, SourceType } from "../types";
 import {
-  adaptLegadoSource, htmlToParagraphs, parseLegadoJson, parseLegadoJsonList,
+  adaptLegadoSource, clearLegadoState, htmlToParagraphs, parseLegadoJson, parseLegadoJsonList,
   type LegadoSourceJson,
 } from "./legado";
 
@@ -111,10 +111,27 @@ export function dedupeStoredSources(list: StoredSource[]): StoredSource[] {
         }
       }
       if (other.enabled) keep.enabled = true;
+      if (!keep.webLoginUa && other.webLoginUa) keep.webLoginUa = other.webLoginUa;
       if (keep.adult === undefined && other.adult !== undefined) keep.adult = other.adult;
       if (!keep.description && other.description) keep.description = other.description;
     }
     out.push(keep);
+  }
+  return out;
+}
+
+/** cookie jar 形状净化：坏形状（字符串/数字）逐字当 cookie 会拼出 undefined=undefined、登录回填抛错 */
+export function sanitizeCookies(raw: unknown): StoredSource["cookies"] {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return {};
+  const out: StoredSource["cookies"] = {};
+  for (const [domain, list] of Object.entries(raw as Record<string, unknown>)) {
+    if (!Array.isArray(list)) continue;
+    const clean = list.filter((c): c is { name: string; value: string; domain: string } =>
+      !!c && typeof c === "object"
+      && typeof (c as { name?: unknown }).name === "string"
+      && typeof (c as { value?: unknown }).value === "string")
+      .map((c) => ({ name: c.name, value: c.value, domain: typeof c.domain === "string" ? c.domain : domain }));
+    if (clean.length) out[domain] = clean;
   }
   return out;
 }
@@ -129,14 +146,17 @@ export function loadStoredSources(): StoredSource[] {
       .filter((s) => s && typeof s.key === "string" && typeof s.code === "string")
       .map((s) => ({
         ...s,
+        kind: s.kind === "legado" ? "legado" as const : undefined,
+        type: s.type === "novel" ? "novel" as const : s.type === "comic" ? "comic" as const : undefined,
+        webLoginUa: typeof s.webLoginUa === "string" ? s.webLoginUa : undefined,
         name: typeof s.name === "string" && s.name ? s.name : s.key,
         version: typeof s.version === "string" ? s.version : "",
         url: typeof s.url === "string" ? s.url : "",
         enabled: s.enabled !== false,
         addedAt: typeof s.addedAt === "number" ? s.addedAt : 0,
-        settings: s.settings && typeof s.settings === "object" ? s.settings : {},
-        data: s.data && typeof s.data === "object" ? s.data : {},
-        cookies: s.cookies && typeof s.cookies === "object" ? s.cookies : {},
+        settings: s.settings && typeof s.settings === "object" && !Array.isArray(s.settings) ? s.settings : {},
+        data: s.data && typeof s.data === "object" && !Array.isArray(s.data) ? s.data : {},
+        cookies: sanitizeCookies(s.cookies),
       }));
     storedCache = dedupeStoredSources(normalized);
     // 清掉过重复条目就落盘，避免每次启动重复合并
@@ -144,16 +164,25 @@ export function loadStoredSources(): StoredSource[] {
       try { localStorage.setItem(STORAGE_KEY, JSON.stringify(storedCache)); } catch { /* 下次再清 */ }
     }
   } catch {
+    // 损坏数据隔离备份：别把「读不出来」伪装成「没有源」后又被下一次保存覆盖没
+    try {
+      const raw = localStorage.getItem(STORAGE_KEY);
+      if (raw && !localStorage.getItem(STORAGE_KEY + ":corrupt-backup")) {
+        localStorage.setItem(STORAGE_KEY + ":corrupt-backup", raw);
+      }
+    } catch { /* 隔离失败不挡启动 */ }
     storedCache = [];
   }
   return storedCache;
 }
 
 function saveStoredSources(list: StoredSource[]) {
-  storedCache = list;
+  const prev = storedCache;
   try {
     localStorage.setItem(STORAGE_KEY, JSON.stringify(list));
+    storedCache = list;
   } catch {
+    storedCache = prev; // 写盘失败回滚内存缓存，界面与盘上一致，不假装已删/已改
     throw new Error("保存漫画源失败：本地存储空间不足，请删掉不用的源或清理缓存后重试");
   }
 }
@@ -205,7 +234,14 @@ export function replaceStoredSources(list: StoredSource[]) {
 }
 
 export function removeStoredSource(key: string) {
+  const target = loadStoredSources().find((s) => s.key === key);
   saveStoredSources(loadStoredSources().filter((s) => s.key !== key));
+  if (target?.kind === "legado") {
+    try {
+      const url = (JSON.parse(target.code) as LegadoSourceJson).bookSourceUrl;
+      if (url) clearLegadoState(url);
+    } catch { /* 代码坏了也要把源删掉 */ }
+  }
   instances.delete(key);
   instanceStored.delete(key);
   adaptedCache = null;
@@ -757,6 +793,8 @@ function persistImported(stored: StoredSource, description?: string): boolean {
     // 成人标记以用户手动设置为准，更新源不覆盖（用户取消过就不自动加回）
     if (existing.adult !== undefined) stored.adult = existing.adult;
     if (!stored.description) stored.description = existing.description;
+    if (!stored.webLoginUa) stored.webLoginUa = existing.webLoginUa; // cf_clearance 绑 UA，更新源不能丢
+    if (!stored.url) stored.url = existing.url;
   }
   if (!stored.description && description?.trim()) stored.description = description.trim();
   persist(stored, true);
@@ -778,33 +816,31 @@ export function addSourcesFromCode(code: string, url = "", description?: string)
     if (!legado.sources.length) {
       throw new Error(`没有可导入的文本书源（跳过非文本书源 ${legado.skippedType} 个）`);
     }
-    const seen = new Set<string>();
     const added: StoredSource[] = [];
     let updated = 0;
-    let skipped = legado.skippedType;
+    let failed = legado.invalid;
+    const skipped = legado.skippedType;
     for (const src of legado.sources) {
+      // 同地址后到覆盖先到（合集后面常放新版），与「同地址自动覆盖」文案一致
       const key = `legado:${src.bookSourceUrl.trim()}`;
-      if (seen.has(key)) { skipped++; continue; }
-      seen.add(key);
       const stored: StoredSource = {
         key, name: src.bookSourceName.trim(), version: "",
         description: src.bookSourceComment || "Legado 书源",
-        url, code: JSON.stringify(src), enabled: true, kind: "legado", type: "novel",
+        url, code: JSON.stringify(src), enabled: src.enabled !== false, kind: "legado", type: "novel",
         addedAt: Date.now(), settings: {}, data: {}, cookies: {},
       };
-      if (persistImported(stored, description)) updated++;
-      added.push(stored);
+      try {
+        if (persistImported(stored, description)) updated++;
+        const at = added.findIndex((a) => a.key === key);
+        if (at >= 0) added[at] = stored; else added.push(stored);
+      } catch { failed++; } // 单条失败（配额等）计数继续，不中断整批丢计数
     }
-    return { added, updated, skipped, failed: legado.invalid };
+    if (!added.length) throw new Error("导入失败：本地存储空间不足，请清理缓存后重试");
+    return { added, updated, skipped, failed };
   }
   const stored = parseSourceMeta(code, url);
   const wasUpdate = persistImported(stored, description);
   return { added: [stored], updated: wasUpdate ? 1 : 0, skipped: 0, failed: 0 };
-}
-
-/** 直接粘贴源代码/书源 JSON 添加（单条入口，合集请用 addSourcesFromCode） */
-export function addSourceFromCode(code: string): StoredSource {
-  return addSourcesFromCode(code).added[0];
 }
 
 /** URL 导入：单个 .js/.json，或 Legado 书源合集 URL（返回数组）批量导入 */
@@ -815,9 +851,6 @@ export async function addSourcesFromUrl(url: string, description?: string): Prom
   return addSourcesFromCode(body, url, description);
 }
 
-export async function addSourceFromUrl(url: string, description?: string): Promise<StoredSource> {
-  return (await addSourcesFromUrl(url, description)).added[0];
-}
 
 export interface RepoEntry {
   type?: SourceType; name: string; key?: string; version?: string;
@@ -844,7 +877,9 @@ export async function fetchRepoIndex(indexUrl: string): Promise<{ entries: RepoE
   // 此前按 Venera 索引过滤（要 name+url）一条都剩不下，看着像「只能加 venera 源」
   const legado = parseLegadoJsonList(body);
   if (legado?.sources.length) {
-    const entries: RepoEntry[] = legado.sources.map((src) => ({
+    const byKey = new Map<string, LegadoSourceJson>();
+    for (const src of legado.sources) byKey.set(`legado:${src.bookSourceUrl.trim()}`, src);
+    const entries: RepoEntry[] = [...byKey.values()].map((src) => ({
       type: "novel" as SourceType,
       name: src.bookSourceName.trim(),
       key: `legado:${src.bookSourceUrl.trim()}`,
@@ -856,11 +891,26 @@ export async function fetchRepoIndex(indexUrl: string): Promise<{ entries: RepoE
     return { entries, resolve: (e) => repoEntryUrl(indexUrl, e) };
   }
   if (!Array.isArray(parsed)) throw new Error("源库索引不是 JSON 数组");
-  const entries = parsed.filter(
-    (e): e is RepoEntry =>
+  const seenEntry = new Set<string>();
+  const entries = parsed
+    .filter((e): e is RepoEntry =>
       !!e && typeof e === "object" && typeof (e as RepoEntry).name === "string" &&
-      !!((e as RepoEntry).url || (e as RepoEntry).fileName || (e as RepoEntry).filename),
-  );
+      !!((e as RepoEntry).url || (e as RepoEntry).fileName || (e as RepoEntry).filename))
+    .map((e) => ({
+      ...e,
+      // 外部索引不可信：version 是数字时渲染期 .split 会崩仓库页，统一转字符串
+      version: e.version != null ? String(e.version) : undefined,
+      key: typeof e.key === "string" ? e.key : undefined,
+      url: typeof e.url === "string" ? e.url : undefined,
+      fileName: typeof e.fileName === "string" ? e.fileName : undefined,
+      filename: typeof e.filename === "string" ? e.filename : undefined,
+      type: e.type === "novel" ? "novel" as const : e.type === "comic" ? "comic" as const : undefined,
+    }))
+    .filter((e) => {
+      const k = e.key ?? repoEntryUrl(indexUrl, e);
+      if (seenEntry.has(k)) return false;
+      seenEntry.add(k); return true;
+    });
   return {
     entries,
     resolve: (e) => repoEntryUrl(indexUrl, e),
@@ -1327,7 +1377,13 @@ export function adaptSource(stored: StoredSource): MangaSource {
             : [[String(k), prefix + String(v)]] as [string, string][]);
       };
       const entries = flatten(ch, "");
-      return orderChapters(entries).map(([cid, title]): Chapter => ({ id: cid, title }));
+      // 分组章节同 id 跨组重复：列表 :key 重复 + 点哪组都开同一话，去重保留首次
+      const seenCh = new Set<string>();
+      const deduped = entries.filter(([cid]) => {
+        if (seenCh.has(cid)) return false;
+        seenCh.add(cid); return true;
+      });
+      return orderChapters(deduped).map(([cid, title]): Chapter => ({ id: cid, title }));
     },
     async chapterText(chapterId, mangaId): Promise<ChapterText> {
       const inst = instance(stored);
@@ -1411,8 +1467,13 @@ export function jsWebLoginInfo(
   stored: StoredSource,
 ): { url: string; userAgent: string; name: string } | null {
   if (stored.kind === "legado") return null;
-  const url = stored.code
-    .match(/\bloginUrl\s*=\s*["'`](https?:\/\/[^"'`\s]+)["'`]/)?.[1] ?? "";
+  // 去注释防假 loginUrl；认 = / : / getter return / 模板字面量 / 字符串拼接首段
+  const code = stored.code
+    .replace(/\/\*[\s\S]*?\*\//g, "")
+    .replace(/(^|[^:])\/\/[^\n]*/g, "$1");
+  const url = code.match(
+    /\bloginUrl\s*(?:=|:|\(\s*\)\s*\{\s*return)\s*["'`](https?:\/\/[^"'`\s$]+)["'`]/,
+  )?.[1] ?? "";
   if (!url) return null;
   // userAgent 恒空：WebView 不塞源声明的桌面 UA（与安卓平台/client
   // hints 矛盾，CF 验证循环，文库真机）；用设备一致 UA 过验证，

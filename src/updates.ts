@@ -63,10 +63,14 @@ function loadSnapshot(): UpdateSnapshot {
     const raw = localStorage.getItem(UPDATE_SNAPSHOT_KEY);
     if (raw) {
       const v = JSON.parse(raw) as UpdateSnapshot;
-      if (v && typeof v === "object" && v.totals) {
+      if (v && typeof v === "object" && v.totals && typeof v.totals === "object") {
+        const totals: Record<string, number> = {};
+        for (const [k, n] of Object.entries(v.totals)) {
+          if (typeof n === "number" && Number.isFinite(n) && n >= 0) totals[k] = Math.floor(n);
+        }
         return {
-          checkedAt: typeof v.checkedAt === "number" ? v.checkedAt : 0,
-          totals: v.totals,
+          checkedAt: typeof v.checkedAt === "number" && Number.isFinite(v.checkedAt) ? Math.max(0, v.checkedAt) : 0,
+          totals,
         };
       }
     }
@@ -85,7 +89,7 @@ function sanitizeEntry(v: unknown): UpdateFeedEntry | null {
   const chapterId = str(e.chapterId);
   if (!sourceId || !mangaId || !chapterId) return null;
   return {
-    id: str(e.id) ?? `${sourceId}:${mangaId}:${chapterId}`,
+    id: `${sourceId}:${mangaId}:${chapterId}`, // id 按字段重算，去重才可靠
     sourceId,
     mangaId,
     title: str(e.title) ?? "",
@@ -134,10 +138,11 @@ export const checkProgressText = ref("");
 /** 最近一次检查的逐本结果（不持久化，设置页展示用） */
 export const lastCheckResults = ref<UpdateCheckResult[]>([]);
 
-function saveFeed() {
+function saveFeed(): boolean {
   try {
     localStorage.setItem(UPDATE_FEED_KEY, JSON.stringify(updateFeed.entries));
-  } catch { /* 存不下不影响本次显示 */ }
+    return true;
+  } catch { return false; }
 }
 
 /** 备份恢复后从 localStorage 重新载入快照时间与更新流 */
@@ -302,15 +307,19 @@ export async function checkShelfUpdates(
       lastCheckResults.value = [...results];
     }
   } finally {
+    let feedSaved = true;
     if (freshEntries.length) {
       updateFeed.entries = [...freshEntries, ...updateFeed.entries].slice(0, FEED_LIMIT);
-      saveFeed();
+      feedSaved = saveFeed();
     }
     snapshot.checkedAt = Date.now();
     lastCheckedAt.value = snapshot.checkedAt;
-    try {
-      localStorage.setItem(UPDATE_SNAPSHOT_KEY, JSON.stringify(snapshot));
-    } catch { /* 存不下不影响本次结果 */ }
+    // Feed 没存下就不能推进快照基准，否则新话永久漏报；下次检查重新发现
+    if (feedSaved) {
+      try {
+        localStorage.setItem(UPDATE_SNAPSHOT_KEY, JSON.stringify(snapshot));
+      } catch { /* 快照没存下下次重查，不漏报 */ }
+    }
     checkProgressText.value = "";
     checkingUpdates.value = false;
   }

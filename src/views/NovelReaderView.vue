@@ -3,7 +3,7 @@ import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue"
 import type { Chapter } from "../types";
 import Icon from "../components/Icon.vue";
 import { getSource } from "../sources";
-import { getProgress, setProgress } from "../store";
+import { getProgress, setProgress, settings as appSettings } from "../store";
 import { recordReadingSeconds, recordWords, readingStats, formatDuration, type StatsBookRef } from "../stats";
 import { registerBackHandler } from "../back";
 import { novelSettings as settings, novelEffectiveTheme, updateNovelSettings, switchNovelBg, NOVEL_BGS, NOVEL_NIGHT_BG, novelFontStack } from "../novelSettings";
@@ -21,6 +21,7 @@ import { addBookmark, bookBookmarks, recordWordCount, wordCounts, wcKey, type Bo
 import NovelTocPage from "../components/NovelTocPage.vue";
 import { httpTtsRules, httpRuleByEngine, importHttpTtsFromText, removeHttpTtsRule, buildHttpTtsRequest, speakSpeedOf, HTTP_ENGINE_PREFIX } from "../httpTts";
 import type { SwitchOutcome } from "../switchSource";
+import { openWebLogin, storedSourceForId, webLoginTarget } from "../webLogin";
 
 const props = defineProps<{ sourceId: string; mangaId: string; mangaTitle: string; chapter: Chapter; chapters: Chapter[]; coverUrl?: string }>();
 const emit = defineEmits<{ back: []; changeChapter: [chapter: Chapter]; switchSource: [outcome: SwitchOutcome] }>();
@@ -33,7 +34,30 @@ const showSearch = ref(false); const showReplace = ref(false); const showSwitch 
 const scrollEl = ref<HTMLElement | null>(null); const paraEls = ref<HTMLElement[]>([]);
 const currentPara = ref(0); const pageIndex = ref(0); const turnDir = ref(1);
 const viewport = ref({ w: window.innerWidth, h: window.innerHeight });
-function onResize(){ viewport.value={w:window.innerWidth,h:window.innerHeight}; }
+/* 菜单开/关时刻：系统栏显隐会触发 resize + 舞台高度变化，若照单全收，
+   pages 全章重分页（本地 txt 大章 canvas 逐字测宽）正好卡在菜单动画上。
+   菜单切换后 700ms 内的同宽小幅高度变化是系统栏动画，忽略不重分页；
+   旋转（宽度变）/键盘等大幅变化照常处理。 */
+let menuToggleAt = 0;
+let resizeRecheck: ReturnType<typeof setTimeout> | undefined;
+function onResize(){
+  const w = window.innerWidth, h = window.innerHeight;
+  if (w === viewport.value.w && Math.abs(h - viewport.value.h) <= 140
+      && Date.now() - menuToggleAt < 700) {
+    // 忽略窗口内也不能永久吞掉真实高度：窗口过后补测一次对齐
+    clearTimeout(resizeRecheck);
+    resizeRecheck = setTimeout(() => {
+      onResize();
+      const el = stageEl.value;
+      if (el && el.clientHeight > 0 && Math.abs(el.clientHeight - stageH.value) > 1) {
+        stageH.value = el.clientHeight;
+      }
+    }, 750);
+    return;
+  }
+  if (w === viewport.value.w && h === viewport.value.h) return;
+  viewport.value = { w, h };
+}
 /* 舞台实测高度（ResizeObserver 量 .novel-stage）：分页按它装页，
    不再用视口估算——安全区/页眉实际高度比估算大时旧算法会把一行装到舞台外切半行 */
 const stageH = ref(0);
@@ -51,7 +75,7 @@ const progressPct = computed(() => paragraphs.value.length ? Math.round(((curren
    速度=本书累计字数÷累计分钟（时长<1分钟或无字数显示—）；
    剩余字数=本章未读部分+后续章（已知字数用真值，未知按已知章均值估，标「约」）；
    估不出（无速度或无章节表）就显示剩余章数，不编数字。 */
-const menuStats = computed(() => {
+function computeMenuStats() {
   const book = readingStats.books[`${props.sourceId}:${props.mangaId}`];
   const seconds = book?.seconds ?? 0;
   const words = book?.words ?? 0;
@@ -86,7 +110,11 @@ const menuStats = computed(() => {
     speed: speed > 0 ? `${Math.round(speed)} 字/分钟` : "—",
     notes: `${bookBookmarks(props.sourceId, props.mangaId).length} 条`,
   };
-});
+}
+/* 菜单统计只在打开菜单时算一次快照：原 computed 依赖 currentPara/统计数据，
+   打开期间每 5 秒结算、翻段都会重扫全目录（本地 txt 几千章）算剩余字数，
+   正好压在菜单动画帧上。快照后动画期间零计算。 */
+const menuStats = ref({ duration: "—", pct: "—", remain: "剩余 —", speed: "—", notes: "0 条" });
 
 /* 替换净化（Legado ReplaceRule）：正文/标题按 order 应用，只改显示与朗读，
    不改缓存原文；规则变更后 computed 自动重排版。 */
@@ -125,9 +153,28 @@ function parseRich(src: string): RichRun[] {
 
 /* 章节缓存（下载=缓存正文，目录云图标=未缓存） */
 const cacheKey = (cid: string) => `manga-reader:novel-cache:${props.sourceId}:${props.mangaId}:${cid}`;
+/** 缓存正文形状校验：坏形状/空数组当未缓存并清掉毒化条目，下次重新拉 */
+function validParas(v: unknown): string[] | null {
+  if (!Array.isArray(v) || !v.length) return null;
+  const out = v.filter((x): x is string => typeof x === "string");
+  return out.length ? out : null;
+}
+function readNovelCache(cid: string): string[] | null {
+  try {
+    const c = localStorage.getItem(cacheKey(cid));
+    if (!c) return null;
+    const paras = validParas(JSON.parse(c));
+    if (!paras) localStorage.removeItem(cacheKey(cid));
+    return paras;
+  } catch {
+    try { localStorage.removeItem(cacheKey(cid)); } catch {}
+    return null;
+  }
+}
 async function cacheChapterText(ch: Chapter) {
   try {
-    if (localStorage.getItem(cacheKey(ch.id))) return;
+    if (appSettings.incognito) return; // 无痕不自动缓存下一章
+    if (readNovelCache(ch.id)) return;
     const source = getSource(props.sourceId);
     if (!source.chapterText) return;
     const paras = (await source.chapterText(ch.id, props.mangaId)).paragraphs;
@@ -232,7 +279,9 @@ function saveProgress(para: number) {
   }), 400);
 }
 
+let loadSeq = 0;
 async function load(force = false) {
+  const seq = ++loadSeq; // 切章竞态守卫：慢章后到不能覆盖新章正文/写错进度
   // 不先清正文/亮「加载中」：下一章已预缓存时同步换章，章末翻页不闪空白；
   // 确认缓存未命中要联网时才进加载态（见下方）。
   error.value = ""; stopAuto();
@@ -244,15 +293,16 @@ async function load(force = false) {
   if (!ttsResume) stopTts();
   try {
     let paras: string[] | null = null;
-    if (!force) { try { const c = localStorage.getItem(cacheKey(props.chapter.id)); if (c) paras = JSON.parse(c); } catch {} }
+    if (!force) paras = readNovelCache(props.chapter.id);
     if (!paras) {
       loading.value = true; paragraphs.value = [];
       const source = getSource(props.sourceId);
       if (!source.chapterText) throw new Error("这个源不支持小说正文");
       paras = (await source.chapterText(props.chapter.id, props.mangaId)).paragraphs;
+      if (seq !== loadSeq) return;
     }
     paragraphs.value = paras;
-    recordWordCount(props.sourceId, props.mangaId, props.chapter.id, paras);
+    if (!appSettings.incognito) recordWordCount(props.sourceId, props.mangaId, props.chapter.id, paras);
     const saved = getProgress(props.sourceId, props.mangaId);
     // 从下一章往回翻进本章：落到最后一页（Legado 行为），用 sessionStorage 标记跨组件重建
     let wantEnd = false;
@@ -276,8 +326,8 @@ async function load(force = false) {
     else scrollEl.value?.scrollTo(0, 0);
     if (settings.autoCacheNext && nextChapter.value) void cacheChapterText(nextChapter.value);
     if (ttsResume) { ttsState.value = "playing"; void speakPara(0).catch(e => { ttsState.value = "paused"; ttsError.value = friendlyTtsError(e); }); }
-  } catch (e) { error.value = e instanceof Error ? e.message : String(e); }
-  finally { loading.value = false; }
+  } catch (e) { if (seq === loadSeq) error.value = e instanceof Error ? e.message : String(e); }
+  finally { if (seq === loadSeq) loading.value = false; }
 }
 let scrollRaf = 0;
 function onScroll() {
@@ -480,7 +530,11 @@ watch(stageEl, (el) => {
   if (!el) return;
   const apply = () => {
     const h = el.clientHeight;
-    if (h > 0 && Math.abs(h - stageH.value) > 1) stageH.value = h;
+    if (h <= 0 || Math.abs(h - stageH.value) <= 1) return;
+    // 系统栏显隐带起的舞台高度小幅变化不重分页（见 menuToggleAt 注释）
+    if (stageH.value > 0 && Math.abs(h - stageH.value) <= 140
+        && Date.now() - menuToggleAt < 700) return;
+    stageH.value = h;
   };
   apply();
   stageRo = new ResizeObserver(apply);
@@ -1034,8 +1088,19 @@ function syncImmersive() {
     showSearch.value || showReplace.value || showSwitch.value || showTts.value || showTtsPage.value;
   void setReaderImmersive(!menuOpen && settings.hideStatusBar, !menuOpen && settings.hideNavBar);
 }
+/* 系统栏显隐延后到菜单动画结束再下发：原生藏/显栏动画与 WebView resize
+   和菜单 transform 动画同帧竞争，是点中间菜单发卡的另一半原因。 */
+let immersiveTimer: number | undefined;
+watch(showBars, (open) => {
+  menuToggleAt = Date.now();
+  if (open) menuStats.value = computeMenuStats();
+  else showMore.value = false; // 关菜单下拉一并收起，再开不残留
+});
 watch([showBars, showToc, showInterface, showSettings, showSearch, showReplace, showSwitch, showTts, showTtsPage,
-  () => settings.hideStatusBar, () => settings.hideNavBar], syncImmersive);
+  () => settings.hideStatusBar, () => settings.hideNavBar], () => {
+  window.clearTimeout(immersiveTimer);
+  immersiveTimer = window.setTimeout(syncImmersive, 260);
+});
 function toggleImmersiveSwitch(key: "hideStatusBar" | "hideNavBar", on: boolean) {
   updateNovelSettings({ [key]: on });
   if (!immersiveSupported) showToast("沉浸式只在安卓 App 内生效");
@@ -1244,13 +1309,28 @@ async function setOrientation(v: typeof settings.orientation) {
     else await o?.lock?.(v);
   } catch { showToast("当前环境不支持锁定方向"); }
 }
-watch(() => props.chapter.id, () => { clearTimeout(settleTimer); resetDrag(); void load(); });
+watch(() => [props.sourceId, props.mangaId, props.chapter.id], () => { clearTimeout(settleTimer); resetDrag(); void load(); }); // 换源/换书话 id 恰好同名也要重载
 watch(pages, () => { if (phase.value === "idle" && settings.mode === "page" && paragraphs.value.length) pageIndex.value = pageOfPara(currentPara.value); });
 watch(() => settings.mode, async () => {
   pageIndex.value = pageOfPara(currentPara.value);
   await nextTick();
   if (settings.mode === "scroll") paraEls.value[currentPara.value]?.scrollIntoView({ block: "start" });
 });
+
+/* 正文加载失败时给明显「网页登录」入口（需登录/过验证的源），登录后自动重试 */
+const readerStored = computed(() => storedSourceForId(props.sourceId));
+const readerCanWebLogin = computed(() => !!readerStored.value && !!webLoginTarget(readerStored.value));
+const readerLoginBusy = ref(false);
+async function readerWebLogin() {
+  if (!readerStored.value || readerLoginBusy.value) return;
+  readerLoginBusy.value = true;
+  try {
+    const r = await openWebLogin(readerStored.value);
+    if (r && r.count > 0) { showToast("已保存登录 cookie，重新加载"); void load(true); }
+    else if (r) showToast("没拿到 cookie：先在网页里登录/过验证，再点「完成」");
+  } catch (e) { showToast(e instanceof Error ? e.message : String(e)); }
+  finally { readerLoginBusy.value = false; }
+}
 
 /* ---------- 阅读统计（时长/字数，照漫画阅读器口径）----------
  * 时长：前台可见且正文已加载时每 5 秒结算（单次封顶 15 秒）；
@@ -1310,7 +1390,7 @@ onMounted(() => {
   statsTimer = window.setInterval(settleNovelReadingTime, 5000);
   void load();
 });
-onBeforeUnmount(() => { settleNovelReadingTime(); window.clearInterval(statsTimer); unregisterBack?.(); clearTimeout(saveTimer); clearTimeout(settleTimer); stopAuto(); stopTts(); void ttsListener?.unregister().catch(() => {}); ttsListener = null; document.removeEventListener("selectionchange", onSelectionChange); window.removeEventListener("keydown", onKeydown); window.removeEventListener("native-volume-key", onNativeVolumeKey); window.removeEventListener("resize", onResize);
+onBeforeUnmount(() => { window.clearTimeout(immersiveTimer); settleNovelReadingTime(); window.clearInterval(statsTimer); unregisterBack?.(); clearTimeout(saveTimer); clearTimeout(settleTimer); stopAuto(); stopTts(); void ttsListener?.unregister().catch(() => {}); ttsListener = null; document.removeEventListener("selectionchange", onSelectionChange); window.removeEventListener("keydown", onKeydown); window.removeEventListener("native-volume-key", onNativeVolumeKey); window.removeEventListener("resize", onResize);
 void setNativeKeepAwake(false); void setNativeOrientation("auto"); void setNativeVolumeKeys(false); clearInterval(clockTimer); document.removeEventListener("visibilitychange", onVisibility); void releaseReaderImmersive(); void wakeLock?.release().catch(() => {}); wakeLock = null; try { (screen.orientation as any)?.unlock?.(); } catch {} });
 </script>
 
@@ -1323,7 +1403,8 @@ void setNativeKeepAwake(false); void setNativeOrientation("auto"); void setNativ
       <div class="novel-body" :class="{ paged: settings.mode === 'page', dragging: phase !== 'idle' }" :style="{ fontSize: settings.fontSize + 'px', lineHeight: settings.lineHeight, letterSpacing: settings.letterSpacing + 'px', fontWeight: settings.fontWeight, userSelect: settings.longPressSelect && phase === 'idle' ? 'text' : 'none' }">
         <h1 v-if="settings.mode === 'scroll'" class="novel-ch-title">{{ displayTitle }}</h1>
         <p v-if="loading" class="novel-state">加载中…</p>
-        <div v-else-if="error" class="novel-state"><p>{{ error }}</p><button class="novel-btn" @click.stop="load(true)">重试</button></div>
+        <div v-else-if="error" class="novel-state"><p>{{ error }}</p><button class="novel-btn" @click.stop="load(true)">重试</button>
+          <button v-if="readerCanWebLogin" class="novel-btn primary" :disabled="readerLoginBusy" @click.stop="readerWebLogin">{{ readerLoginBusy ? "打开中…" : "网页登录" }}</button></div>
         <template v-else-if="settings.mode === 'scroll'">
           <p v-for="(p, i) in displayParas" v-show="plainParas[i]?.trim()" :key="i" :ref="el => { if (el) paraEls[i] = el as HTMLElement; }"
             :data-para="i" class="novel-para" :class="{ 'tts-current': i === ttsPara && ttsState !== 'idle' }" :style="{ marginBottom: settings.paraGap + 'em', textIndent: settings.indentChars + 'em', textAlign: settings.justify ? 'justify' : 'left' }"><span v-for="(run, ri) in parseRich(p)" :key="ri" :style="{ color: run.color, fontWeight: run.bold ? 700 : undefined }">{{ run.text }}</span></p>
@@ -1378,8 +1459,7 @@ void setNativeKeepAwake(false); void setNativeOrientation("auto"); void setNativ
       </div>
     </div>
 
-    <Transition name="novel-fade">
-      <div v-if="showBars" class="novel-bars" :class="{ dark: theme.night }" :style="{ opacity: settings.menuOpacity / 100 }">
+    <div class="novel-bars" :class="{ dark: theme.night, open: showBars }" :aria-hidden="!showBars" :style="{ opacity: settings.menuOpacity / 100 }">
         <div class="novel-topwrap">
           <div class="novel-bar top">
             <button aria-label="返回" @click="emit('back')"><Icon name="back" :size="20" :stroke-width="2" /></button>
@@ -1425,9 +1505,7 @@ void setNativeKeepAwake(false); void setNativeOrientation("auto"); void setNativ
             <button @click="showMore = false; showSettings = true"><Icon name="settings" :size="20" :stroke-width="1.7" />设置</button>
           </div>
         </div>
-      </div>
-    </Transition>
-
+    </div>
 
     <!-- 朗读专注页（照参考图量比例）：封面取色压深纯色底；专注=封面+章节名，文稿=正文高亮 -->
     <div v-if="showTtsPage" class="tts-page"
@@ -1722,9 +1800,10 @@ void setNativeKeepAwake(false); void setNativeOrientation("auto"); void setNativ
 .novel-btn.primary{font-weight:700;background:var(--primary);border-color:var(--primary);color:var(--on-primary,#fff);box-shadow:var(--primary-shadow,none)}
 .novel-shade{position:absolute;inset:0;background:#000;pointer-events:none;z-index:2}
 .novel-foot{position:absolute;left:0;right:0;bottom:0;padding:8px var(--novel-margin,18px) calc(8px + var(--safe-bottom,0px));background:var(--novel-bg);display:flex;justify-content:space-between;gap:12px;font-size:11px;pointer-events:none;white-space:nowrap;overflow:hidden}
-.novel-bars{position:absolute;inset:0;pointer-events:none;z-index:3;--menu-bg:#f2eeed;--menu-fg:#1c1a1a;--menu-track:#f9e0e3;--menu-pill:#f9e0e3;--menu-accent:#e23b32}
+.novel-bars{position:absolute;inset:0;pointer-events:none;z-index:3;visibility:hidden;transition:visibility 0s linear .24s;--menu-bg:#f2eeed;--menu-fg:#1c1a1a;--menu-track:#f9e0e3;--menu-pill:#f9e0e3;--menu-accent:#e23b32}
 .novel-bars.dark{--menu-bg:#241e20;--menu-fg:#f0e9e8;--menu-track:#3d2c2f;--menu-pill:#3d2c2f;--menu-accent:#ff6a61}
-.novel-topwrap{position:absolute;top:0;padding-top:var(--safe-top,0px);left:0;right:0;pointer-events:auto;background:var(--menu-bg);color:var(--menu-fg)}
+.novel-bars.open{visibility:visible;transition-delay:0s}
+.novel-topwrap{transform:translateY(-110%);transition:transform .24s cubic-bezier(.22,1,.36,1);will-change:transform;position:absolute;top:0;padding-top:var(--safe-top,0px);left:0;right:0;pointer-events:auto;background:var(--menu-bg);color:var(--menu-fg)}
 .novel-bar{pointer-events:auto;display:flex;align-items:center;padding:0 6px}
 .novel-bar.top{height:48px;gap:0}
 .novel-bar button{border:0;background:transparent;color:inherit;display:flex;align-items:center;justify-content:center;padding:5px 3px;flex:none;border-radius:9px;min-width:34px;min-height:36px}
@@ -1735,7 +1814,7 @@ void setNativeKeepAwake(false); void setNativeOrientation("auto"); void setNativ
 .novel-source-pill{flex:none;padding:7px 13px;border-radius:11px;background:var(--menu-pill);font-size:13px;max-width:48%;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .novel-more{position:absolute;right:7px;top:calc(44px + var(--safe-top,0px));display:flex;flex-direction:column;background:var(--menu-bg);color:var(--menu-fg);border:1px solid rgba(120,80,80,.14);border-radius:13px;box-shadow:0 10px 26px rgba(0,0,0,.2);padding:4px;z-index:4;min-width:138px}
 .novel-more button{text-align:left;justify-content:flex-start;padding:8px 11px;border-radius:8px;font-size:13px;min-width:0;min-height:36px}
-.novel-bar.bottom{position:absolute;left:0;right:0;bottom:0;flex-direction:column;align-items:stretch;gap:7px;padding:13px 13px calc(8px + var(--safe-bottom,0px));background:var(--menu-bg);color:var(--menu-fg);border-radius:18px 18px 0 0}
+.novel-bar.bottom{transform:translateY(110%);transition:transform .24s cubic-bezier(.22,1,.36,1);will-change:transform;position:absolute;left:0;right:0;bottom:0;flex-direction:column;align-items:stretch;gap:7px;padding:13px 13px calc(8px + var(--safe-bottom,0px));background:var(--menu-bg);color:var(--menu-fg);border-radius:18px 18px 0 0}
 .miuix-menu{position:relative;flex:1;display:flex;align-items:center;min-width:0}
 .miuix-menu input[type=range]{-webkit-appearance:none;appearance:none;flex:1;width:100%;height:28px;margin:0;background:transparent;cursor:pointer}
 .miuix-menu input[type=range]::-webkit-slider-runnable-track{height:28px;border-radius:14px;background:var(--menu-track);box-shadow:0 1px 4px rgba(120,60,60,.1)}
@@ -1755,8 +1834,10 @@ void setNativeKeepAwake(false); void setNativeOrientation("auto"); void setNativ
 .novel-bottom-row{display:grid;grid-template-columns:repeat(4,1fr);margin-top:2px}
 .novel-bottom-row button{flex-direction:column;gap:3px;padding:4px 0 2px;font-size:12px;min-height:44px;min-width:0}
 .novel-bottom-row button.on{color:var(--menu-accent)}
-.novel-tts-fab{position:absolute;right:16px;bottom:calc(166px + var(--safe-bottom,0px));width:48px;height:48px;border-radius:50%;border:1px solid rgba(120,80,80,.16);background:var(--menu-bg);color:var(--menu-fg);display:flex;align-items:center;justify-content:center;pointer-events:auto;box-shadow:0 6px 18px rgba(60,35,35,.18);z-index:4}
+.novel-tts-fab{opacity:0;transform:translateY(14px) scale(.92);transition:transform .24s cubic-bezier(.22,1,.36,1),opacity .18s ease;position:absolute;right:16px;bottom:calc(166px + var(--safe-bottom,0px));width:48px;height:48px;border-radius:50%;border:1px solid rgba(120,80,80,.16);background:var(--menu-bg);color:var(--menu-fg);display:flex;align-items:center;justify-content:center;pointer-events:none;box-shadow:0 6px 18px rgba(60,35,35,.18);z-index:4}
 .novel-tts-fab.on{color:var(--menu-accent)}
+.novel-bars.open .novel-topwrap,.novel-bars.open .novel-bar.bottom{transform:translateY(0)}
+.novel-bars.open .novel-tts-fab{opacity:1;transform:none;pointer-events:auto}
 .novel-tts-fab:active{transform:scale(.94)}
 .novel-aa{font-family:Georgia,"Times New Roman",serif;font-size:20px;line-height:21px;font-weight:500}
 .novel-scroll.paged{overflow:hidden;display:flex;flex-direction:column;touch-action:pan-y}
@@ -1790,8 +1871,6 @@ void setNativeKeepAwake(false); void setNativeOrientation("auto"); void setNativ
 .novel-hint{font-size:13px;opacity:.65;margin:0}
 .novel-hit-list{display:flex;flex-direction:column;overflow-y:auto}
 .novel-hit-list button{text-align:left;border:0;background:transparent;color:inherit;padding:11px 4px;font-size:14px;border-bottom:1px solid rgba(128,128,128,.15)}
-.novel-fade-enter-active,.novel-fade-leave-active{transition:opacity .18s}
-.novel-fade-enter-from,.novel-fade-leave-to{opacity:0}
 .novel-settings-sheet{max-height:84dvh}
 .novel-set-card{background:color-mix(in srgb,var(--primary) 6%,var(--surface-2,#eef1f6));border:1px solid color-mix(in srgb,var(--primary) 8%,transparent);border-radius:16px;padding:8px 12px 4px;display:flex;flex-direction:column}
 .novel-set-group{margin:2px 0 0;font-size:12px;font-weight:700;color:var(--muted,#8a93a5);letter-spacing:.04em}

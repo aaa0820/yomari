@@ -12,6 +12,7 @@ import { registerBackHandler } from "../back";
 import { coverBlurred, filterByPrivacy } from "../privacy";
 import { unreadFeedCount } from "../updates";
 import { getPageCache, setPageCache } from "../pageCache";
+import { openWebLogin, storedSourceForId, webLoginTarget } from "../webLogin";
 
 const emit = defineEmits<{
   open: [sourceId: string, mangaId: string];
@@ -90,6 +91,23 @@ const hasMore = ref(false);
 const loading = ref(false);
 const loadingMore = ref(false);
 const error = ref("");
+const webLoginBusy = ref(false);
+const canWebLoginCurrent = computed(() => {
+  const st = current.value ? storedSourceForId(current.value.id) : null;
+  return !!st && !!webLoginTarget(st);
+});
+async function doWebLoginCurrent() {
+  const st = current.value ? storedSourceForId(current.value.id) : null;
+  if (!st || webLoginBusy.value) return;
+  webLoginBusy.value = true;
+  try {
+    const r = await openWebLogin(st);
+    if (r && r.count > 0) await loadFirst(true);
+    else if (r) error.value = "没拿到登录 cookie，过完验证/登录后再点完成";
+  } catch (e) {
+    error.value = e instanceof Error ? e.message : String(e);
+  } finally { webLoginBusy.value = false; }
+}
 const showPicker = ref(false);
 const showQuick = ref(false);
 // 底部弹层/快捷面板打开时，返回键先关浮层（后开的先关）
@@ -118,6 +136,15 @@ function quickAction(fn: () => void) {
   fn();
 }
 let loadSeq = 0;
+/** 源返回同 id 重复条目时去重，避免列表重复 key 复用错位 */
+function dedupeSummaries(list: MangaSummary[]): MangaSummary[] {
+  const seen = new Set<string>();
+  return list.filter((m) => {
+    const k = `${m.sourceId}:${m.id}`;
+    if (seen.has(k)) return false;
+    seen.add(k); return true;
+  });
+}
 
 /* 返回秒开：分区数据+滚动位置会话缓存（详情返回首页不重新请求） */
 interface HomeCache {
@@ -185,14 +212,14 @@ async function loadFirst(force = false) {
   hasMore.value = false;
   error.value = "";
   if (!sec) return;
+  const seq = ++loadSeq; // 先作废在途请求：缓存命中直接 return 时旧分区结果不能再覆盖/污染缓存
   if (!force && restoreHomeCache()) return;
-  const seq = ++loadSeq;
   loading.value = true;
   try {
     const r = await sec.load(1, categoryIdx.value);
     if (seq !== loadSeq) return;
-    items.value = r.items ?? [];
-    parts.value = r.parts ?? [];
+    items.value = dedupeSummaries(r.items ?? []);
+    parts.value = (r.parts ?? []).map((p) => ({ ...p, items: dedupeSummaries(p.items) }));
     page.value = 1;
     maxPage.value = r.maxPage;
     hasMore.value = r.hasMore ?? (r.maxPage != null ? page.value < r.maxPage : false);
@@ -217,7 +244,7 @@ async function loadMore() {
     if (seq !== loadSeq) return;
     if (r.items?.length) {
       const seen = new Set(items.value.map((m) => m.id));
-      items.value = [...items.value, ...r.items.filter((m) => !seen.has(m.id))];
+      items.value = [...items.value, ...dedupeSummaries(r.items).filter((m) => !seen.has(m.id))];
     }
     if (r.parts?.length) parts.value = [...parts.value, ...r.parts];
     page.value = next;
@@ -263,7 +290,7 @@ function pickCategory(i: number) {
 }
 
 watch(() => current.value?.id, (id, old) => {
-  if (!old || id === old) return;
+  if (id === old) return; // old 为空（无源→切体系/刚装第一个源）也要加载，否则首页停在空列表要点重试
   if (items.value.length || parts.value.length) {
     setPageCache(`home:${old}:${sectionIdx.value}:${categoryIdx.value}`, {
       items: items.value, parts: parts.value, page: page.value,
@@ -360,6 +387,7 @@ onMounted(() => {
       <div class="empty-title">加载失败</div>
       <p>{{ error }}</p>
       <button class="btn-tonal" @click="loadFirst(true)">重试</button>
+      <button v-if="canWebLoginCurrent" class="btn-tonal" :disabled="webLoginBusy" @click="doWebLoginCurrent">网页登录</button>
     </div>
 
     <div v-else-if="!sections.length" class="empty-state">

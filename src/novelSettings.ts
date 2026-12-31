@@ -28,7 +28,6 @@ export interface NovelReaderSettings {
   keepAwake: boolean;
   volumeKeys: boolean;
   justify: boolean;
-  showBrightness: boolean;
   longPressSelect: boolean;
   clickTurn: boolean;
   showSubbar: boolean;
@@ -131,7 +130,6 @@ export const NOVEL_DEFAULTS: NovelReaderSettings = {
   keepAwake: false,
   volumeKeys: true,
   justify: true,
-  showBrightness: true,
   longPressSelect: true,
   clickTurn: true,
   showSubbar: true,
@@ -184,7 +182,7 @@ export function sanitizeNovelSettings(raw: unknown): NovelReaderSettings {
   const src = (raw && typeof raw === "object" ? raw : {}) as Record<string, unknown>;
   return {
     fontSize: clamp(src.fontSize, 12, 32, NOVEL_DEFAULTS.fontSize),
-    lineHeight: clamp(src.lineHeight, 1.3, 2.3, NOVEL_DEFAULTS.lineHeight),
+    lineHeight: clamp(src.lineHeight, 1.1, 2.3, NOVEL_DEFAULTS.lineHeight),
     paraGap: clamp(src.paraGap, 0, 2, NOVEL_DEFAULTS.paraGap),
     indent: typeof src.indent === "boolean" ? src.indent : NOVEL_DEFAULTS.indent,
     bg: NOVEL_BGS.some((b) => b.bg === src.bg) ? (src.bg as string) : NOVEL_DEFAULTS.bg,
@@ -199,7 +197,6 @@ export function sanitizeNovelSettings(raw: unknown): NovelReaderSettings {
     keepAwake: src.keepAwake === true,
     volumeKeys: src.volumeKeys !== false,
     justify: src.justify !== false,
-    showBrightness: src.showBrightness !== false,
     longPressSelect: src.longPressSelect !== false,
     clickTurn: src.clickTurn !== false,
     showSubbar: src.showSubbar !== false,

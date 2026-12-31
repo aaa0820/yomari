@@ -84,7 +84,11 @@ export function touchProfileCreated() {
 }
 /** 备份恢复 */
 export function replaceProfile(raw: unknown) {
-  Object.assign(profile, sanitizeProfile(raw));
+  const next = sanitizeProfile(raw);
+  // 整体替换：备份里没有头像/创建时间时旧值不能留着复活
+  delete profile.avatarDataUrl;
+  delete profile.createdAt;
+  Object.assign(profile, next);
   persistProfile();
 }
 export function profileForBackup(): LocalProfile {

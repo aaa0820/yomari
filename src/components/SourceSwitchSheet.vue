@@ -42,7 +42,7 @@ const bestScore = computed(() => candidates.value[0]?.score ?? 0);
 
 let unregisterBack: (() => void) | undefined;
 onMounted(() => {
-  unregisterBack = registerBackHandler(() => { emit("close"); return true; });
+  unregisterBack = registerBackHandler(() => { if (!switchingKey.value) emit("close"); return true; });
   if (keyword.value.trim() && otherSourceCount.value) void search();
 });
 onBeforeUnmount(() => unregisterBack?.());
@@ -98,7 +98,7 @@ function scoreLabel(score: number): string {
 
 <template>
   <Teleport to="body">
-  <div class="sheet-mask" @click.self="emit('close')">
+  <div class="sheet-mask" @click.self="!switchingKey && emit('close')">
     <div class="source-sheet switch-sheet" role="dialog" aria-label="智能换源">
       <div class="sheet-handle"></div>
       <div class="sheet-head">
@@ -106,7 +106,7 @@ function scoreLabel(score: number): string {
           <h2>智能换源</h2>
           <p>在其他启用源里找同名书，切换后书架和阅读进度一起迁移</p>
         </div>
-        <button class="sheet-round-btn" aria-label="关闭" @click="emit('close')">
+        <button class="sheet-round-btn" aria-label="关闭" :disabled="!!switchingKey" @click="emit('close')">
           <Icon name="x" :size="20" />
         </button>
       </div>

@@ -23,6 +23,7 @@ import { registerBackHandler } from "../back";
 import { getPageCache, setPageCache } from "../pageCache";
 import { readingStats, formatDuration } from "../stats";
 import { cleanTags } from "../tags";
+import { openWebLogin, storedSourceForId, webLoginTarget } from "../webLogin";
 
 const props = defineProps<{ sourceId: string; mangaId: string }>();
 const emit = defineEmits<{
@@ -37,6 +38,21 @@ const emit = defineEmits<{
 }>();
 
 const detail = ref<MangaDetail | null>(null);
+/* 加载失败给明显「网页登录」入口（需登录/过验证的源），登录后自动重试 */
+const detailStored = computed(() => storedSourceForId(props.sourceId));
+const detailCanWebLogin = computed(() => !!detailStored.value && !!webLoginTarget(detailStored.value));
+const detailLoginBusy = ref(false);
+const detailLoginMsg = ref("");
+async function detailWebLogin() {
+  if (!detailStored.value || detailLoginBusy.value) return;
+  detailLoginBusy.value = true; detailLoginMsg.value = "";
+  try {
+    const r = await openWebLogin(detailStored.value);
+    if (r && r.count > 0) void load(true);
+    else if (r) detailLoginMsg.value = "没拿到 cookie：先在网页里登录/过验证，再点「完成」";
+  } catch (e) { detailLoginMsg.value = e instanceof Error ? e.message : String(e); }
+  finally { detailLoginBusy.value = false; }
+}
 /** 标签渲染前再清洗一遍：本地书/旧缓存的凌乱标签也受益 */
 const detailTags = computed(() => cleanTags(detail.value?.tags));
 const chapters = ref<Chapter[]>([]);
@@ -314,7 +330,9 @@ function saveDetailCache() {
   } satisfies DetailCache);
 }
 
+let loadSeq = 0;
 async function load(force = false) {
+  const seq = ++loadSeq; // 同页连点刷新/登录重试竞速：慢旧结果不能覆盖新结果
   menuOpen.value = false;
   if (!force) {
     const c = getPageCache<DetailCache>(detailKey());
@@ -335,6 +353,7 @@ async function load(force = false) {
       source.detail(props.mangaId),
       source.chapters(props.mangaId),
     ]);
+    if (seq !== loadSeq) return;
     detail.value = d;
     chapters.value = ch;
     // 给旧进度记录补漫画名/封面/总话数，历史页才能完整展示（不改排序）
@@ -350,14 +369,17 @@ async function load(force = false) {
     void loadCoverColor(d.coverUrl);
     void loadRecommendations();
   } catch (e) {
-    error.value = e instanceof Error ? e.message : String(e);
+    if (seq === loadSeq) error.value = e instanceof Error ? e.message : String(e);
   } finally {
-    loading.value = false;
+    if (seq === loadSeq) loading.value = false;
   }
 }
 
 async function loadCoverColor(coverUrl?: string) {
-  coverRgb.value = await extractCoverRgb(coverUrl);
+  const seq = loadSeq;
+  const rgb = await extractCoverRgb(coverUrl);
+  if (seq !== loadSeq) return;
+  coverRgb.value = rgb;
   saveDetailCache();
 }
 
@@ -366,12 +388,14 @@ async function loadCoverColor(coverUrl?: string) {
  * 标题下标注分区名，不冒充相关推荐；没有 explore/失败/为空整块隐藏。
  */
 async function loadRecommendations() {
+  const seq = loadSeq;
   recommendations.value = [];
   recommendSection.value = "";
   try {
     const section = getSource(props.sourceId).explore?.[0];
     if (!section) return;
     const r = await section.load(1);
+    if (seq !== loadSeq) return;
     const items = r.items ?? (r.parts ?? []).flatMap((p) => p.items);
     const seen = new Set<string>();
     recommendations.value = items
@@ -674,6 +698,10 @@ onMounted(() => {
       <div class="empty-title">加载失败</div>
       <p>{{ error }}</p>
       <button class="btn-tonal" @click="load(true)">重试</button>
+      <button v-if="detailCanWebLogin" class="btn-tonal" :disabled="detailLoginBusy" @click="detailWebLogin">
+        <Icon name="globe" :size="17" />{{ detailLoginBusy ? "打开中…" : "网页登录" }}
+      </button>
+      <p v-if="detailLoginMsg">{{ detailLoginMsg }}</p>
       <button v-if="!isLocal" class="btn-tonal" @click="showSwitch = true">
         <Icon name="swap" :size="17" />换个源看
       </button>

@@ -17,6 +17,7 @@ function openDb(): Promise<IDBDatabase> {
     req.onupgradeneeded = () => req.result.createObjectStore(STORE);
     req.onsuccess = () => resolve(req.result);
     req.onerror = () => reject(req.error);
+    req.onblocked = () => reject(new Error("本地存储被其他页面占用，请关掉其他 Yomari 页面后重试"));
   });
 }
 

@@ -101,6 +101,10 @@ function hasCookies(card: SourceCard): boolean {
 }
 async function doWebLogin(card: SourceCard) {
   menuId.value = null;
+  if (!canWebLogin(card)) {
+    msg.value = `「${card.name}」没有声明登录地址（loginUrl），没法网页登录；若源设置里有账号/密码项，在那里填`;
+    return;
+  }
   if (webLoginBusy.value) return;
   webLoginBusy.value = true;
   try {
@@ -131,6 +135,11 @@ const expandedKey = ref<string | null>(null);
 const expandedSettings = ref<{ def: SourceSettingDef; value: unknown }[]>([]);
 /** 自定义下拉展开的设置 key（原生 select 在安卓 WebView 点不开，改自绘菜单） */
 const openSelectKey = ref<string | null>(null);
+/** 源设置标题拆分：主名 + 括号里的长说明（说明小字灰色，不再挤成竖排大字） */
+function settingTitleParts(title: string): { main: string; desc: string } {
+  const m = title.match(/^(.+?)\s*[（(](.+)[）)]\s*$/s);
+  return m ? { main: m[1].trim(), desc: m[2].trim() } : { main: title, desc: "" };
+}
 function settingOptionText(def: SourceSettingDef, value: unknown) {
   const cur = String(value ?? def.default ?? "");
   return def.options?.find((o) => o.value === cur)?.text ?? cur ?? "请选择";
@@ -617,7 +626,7 @@ function onDocClick(e: MouseEvent) {
 }
 onMounted(() => document.addEventListener("click", onDocClick));
 onActivated(() => refresh()); // KeepAlive 缓存：从插件仓库装完回来同步列表
-onDeactivated(() => { addOpen.value = false; menuId.value = null; confirmRemoveId.value = null; });
+onDeactivated(() => { addOpen.value = false; menuId.value = null; confirmRemoveId.value = null; swipeOpenId.value = ""; openSelectKey.value = null; });
 let unregisterOverlay: (() => void) | undefined;
 watch(
   [addOpen, menuId, openSelectKey, checkOpen, groupEditKey],
@@ -795,8 +804,8 @@ onBeforeUnmount(() => { document.removeEventListener("click", onDocClick); unreg
         </div>
         <template v-if="!collapsedGroups.has(group.name)">
       <template v-for="card in group.cards" :key="`${group.name}:${card.id}`">
-        <div class="src-swipe" :class="{ 'menu-open': menuId === card.id }">
-          <button class="src-swipe-del" :aria-label="`删除${card.name}`" @click="swipeRemove(card)">
+        <div class="src-swipe" :class="{ 'menu-open': menuId === card.id, 'select-open': expandedKey === card.stored.key && !!openSelectKey }">
+          <button class="src-swipe-del" :inert="swipeOpenId !== card.id && swipeId !== card.id" :aria-hidden="swipeOpenId !== card.id && swipeId !== card.id" :aria-label="`删除${card.name}`" @click="swipeRemove(card)">
             <Icon name="trash" :size="20" /><span>{{ confirmRemoveId === card.id ? "确认删除" : "删除" }}</span>
           </button>
         <div class="src-card" :class="{ disabled: !card.enabled, dragging: dragId === card.id, swiping: swipeId === card.id }"
@@ -838,8 +847,8 @@ onBeforeUnmount(() => { document.removeEventListener("click", onDocClick); unreg
                 <button @click="toggleSettings(card)">
                   <Icon name="settings" :size="16" />源设置
                 </button>
-                <button v-if="canWebLogin(card)" :disabled="webLoginBusy" @click="doWebLogin(card)">
-                  <Icon name="globe" :size="16" />网页登录
+                <button :disabled="webLoginBusy" :class="{ 'src-menu-dim': !canWebLogin(card) }" @click="doWebLogin(card)">
+                  <Icon name="globe" :size="16" />网页登录{{ canWebLogin(card) ? "" : "（未声明）" }}
                 </button>
                 <button v-if="canWebLogin(card) && hasCookies(card)" @click="doClearCookies(card)">
                   <Icon name="trash" :size="16" />清除登录
@@ -870,7 +879,9 @@ onBeforeUnmount(() => { document.removeEventListener("click", onDocClick); unreg
               class="src-check-badge" :class="`status-${checkResults[card.stored.key].status}`"
               :title="checkResults[card.stored.key].error ?? ''"
             >{{ checkStatusText(checkResults[card.stored.key]) }}</span>
-            <span v-if="canWebLogin(card) && hasCookies(card)" class="src-group-badge">已登录</span>
+            <button v-if="canWebLogin(card)" class="src-login-pill" :disabled="webLoginBusy" @click.stop="doWebLogin(card)">
+              <Icon name="globe" :size="13" />{{ hasCookies(card) ? "已登录 · 重新登录" : "网页登录" }}
+            </button>
             <span v-if="!card.enabled" class="src-card-off">已停用</span>
           </div>
           <p v-if="card.description" class="src-card-desc">{{ card.description }}</p>
@@ -892,8 +903,12 @@ onBeforeUnmount(() => { document.removeEventListener("click", onDocClick); unreg
             v-if="expandedKey === card.stored.key && expandedSettings.length"
             class="manager-settings src-card-settings"
           >
-            <div v-for="{ def, value } in expandedSettings" :key="def.key" class="manager-setting-row">
-              <label class="manager-setting-label">{{ def.title }}</label>
+            <div v-for="{ def, value } in expandedSettings" :key="def.key" class="manager-setting-row"
+              :class="{ stack: def.type !== 'switch' && def.type !== 'callback' }">
+              <label class="manager-setting-label">
+                <span>{{ settingTitleParts(def.title).main }}</span>
+                <small v-if="settingTitleParts(def.title).desc">{{ settingTitleParts(def.title).desc }}</small>
+              </label>
               <span v-if="def.type === 'select'" class="src-select-wrap">
                 <button
                   class="src-select-btn" type="button"
@@ -1071,7 +1086,7 @@ onBeforeUnmount(() => { document.removeEventListener("click", onDocClick); unreg
 
 .src-swipe { position: relative; border-radius: 18px; overflow: hidden; }
 /* ⋮菜单打开时放开裁剪并抬到相邻卡片之上，否则菜单被卡片底边切掉 */
-.src-swipe.menu-open { overflow: visible; z-index: 30; }
+.src-swipe.menu-open, .src-swipe.select-open { overflow: visible; z-index: 30; }
 .src-swipe.menu-open .src-swipe-del { display: none; }
 .src-swipe .src-card { position: relative; z-index: 1; touch-action: pan-y; transition: transform .22s ease; }
 .src-swipe .src-card.swiping { transition: none; }
@@ -1080,4 +1095,25 @@ onBeforeUnmount(() => { document.removeEventListener("click", onDocClick); unreg
   display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 4px;
   background: #e53935; color: #fff; font-size: 13px; font-weight: 600;
 }
+
+/* 源卡上直接露出的网页登录入口（不用先点 ⋮ 菜单找） */
+.src-login-pill {
+  display: inline-flex; align-items: center; gap: 4px;
+  padding: 3px 10px; border-radius: 999px;
+  font-size: 12px; font-weight: 600; color: var(--primary);
+  background: rgba(var(--primary-rgb), 0.12);
+}
+.src-login-pill:active { background: rgba(var(--primary-rgb), 0.22); }
+.src-menu-dim { opacity: 0.55; }
+/* 源设置排版：标签 14px、说明小字灰色；输入/下拉整行宽上下排，长标签不竖排 */
+.manager-setting-label { font-size: 14px; font-weight: 600; line-height: 1.4; }
+.manager-setting-label small {
+  display: block; margin-top: 1px;
+  font-size: 12px; font-weight: 400; color: var(--muted); line-height: 1.45;
+}
+.manager-setting-row.stack { flex-direction: column; align-items: stretch; gap: 6px; padding: 9px 0; }
+.manager-setting-row.stack .manager-setting-control,
+.manager-setting-row.stack .src-select-wrap { width: 100%; max-width: none; box-sizing: border-box; }
+.manager-setting-row.stack .manager-setting-control { flex: none; height: 40px; min-height: 40px; background: var(--surface); border: 1px solid var(--divider); font-size: 13.5px; font-weight: 500; }
+.manager-setting-row.stack .src-select-btn { font-size: 13.5px; font-weight: 500; }
 </style>

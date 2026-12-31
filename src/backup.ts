@@ -17,6 +17,7 @@ import { bumpSources, replacePinnedSources, setSourceOrder, sourceOrderIds } fro
 import {
   loadStoredSources,
   replaceStoredSources,
+  sanitizeCookies,
   type StoredSource,
 } from "./sources/venera";
 import type { ReadingProgress, ShelfCategory, ShelfItem } from "./types";
@@ -50,8 +51,9 @@ import {
   type AiTranslationEntry,
 } from "./aiTranslate";
 import { bookmarks, replaceBookmarks, wordCounts, type Bookmark } from "./bookmarks";
-import { exportRules, importRules } from "./replaceRules";
+import { exportRules, replaceAllRules } from "./replaceRules";
 import { exportHttpTtsRules, replaceHttpTtsRules, type HttpTtsRule } from "./httpTts";
+import { exportLegadoStates, replaceLegadoStates } from "./sources/legado";
 
 export { UPDATE_SNAPSHOT_KEY };
 
@@ -96,6 +98,8 @@ export interface BackupFile {
   replaceRules?: unknown;
   /** 在线朗读引擎规则（Legado HttpTTS JSON 数组，用户自导入）；旧备份没有 */
   httpTtsRules?: HttpTtsRule[];
+  /** Legado 源登录态/变量（bookSourceUrl -> state）；旧备份没有，恢复时保留本机 */
+  legadoStates?: Record<string, unknown>;
 }
 
 export function buildBackup(): BackupFile {
@@ -133,6 +137,7 @@ export function buildBackup(): BackupFile {
     chapterWordCounts: { ...wordCounts },
     replaceRules: JSON.parse(exportRules()),
     httpTtsRules: exportHttpTtsRules(),
+    legadoStates: exportLegadoStates(),
     ...exportSourceRepoBackup(),
   };
 }
@@ -187,8 +192,22 @@ export function parseBackup(text: string): BackupFile {
     }
     // 历史页依赖的展示字段缺省补齐，避免排序/时间显示 NaN
     p.chapterTitle = isStr(p.chapterTitle) ? p.chapterTitle : "";
-    p.updatedAt = isNum(p.updatedAt) ? p.updatedAt : 0;
+    p.updatedAt = isNum(p.updatedAt) ? Math.max(0, p.updatedAt) : 0;
     p.pageIndex = Math.max(0, Math.floor(p.pageIndex));
+    for (const f of ["chapterIndex", "chapterTotal", "pageTotal"] as const) {
+      if (p[f] !== undefined) {
+        if (isNum(p[f])) p[f] = Math.max(0, Math.floor(p[f] as number));
+        else delete p[f];
+      }
+    }
+  }
+  // 进度 key 按字段重算：key 与值不一致时历史删不掉/重复，统一成 sourceId:mangaId
+  {
+    const rekeyed: Record<string, unknown> = {};
+    for (const p of Object.values(raw.progress) as Record<string, unknown>[]) {
+      rekeyed[`${p.sourceId}:${p.mangaId}`] = p;
+    }
+    raw.progress = rekeyed;
   }
   if (!isObj(raw.settings)) throw new Error("备份格式不正确：settings 不是对象。");
   if (!Array.isArray(raw.sources)) throw new Error("备份格式不正确：sources 不是数组。");
@@ -205,6 +224,10 @@ export function parseBackup(text: string): BackupFile {
     s.data = isObj(s.data) ? s.data : {};
     s.cookies = isObj(s.cookies) ? s.cookies : {};
     if (typeof s.adult !== "boolean") delete s.adult;
+    if (s.kind !== "legado") delete s.kind;
+    if (s.type !== "novel" && s.type !== "comic") delete s.type;
+    if (typeof s.webLoginUa !== "string") delete s.webLoginUa;
+    s.cookies = sanitizeCookies(s.cookies);
   }
   if (raw.categories !== undefined) {
     if (!Array.isArray(raw.categories)) throw new Error("备份格式不正确：categories 不是数组。");
@@ -283,64 +306,90 @@ export function parseBackup(text: string): BackupFile {
     }
     raw.sourceOrder = raw.sourceOrder.filter(isStr);
   }
+  if (raw.bookmarks !== undefined && !Array.isArray(raw.bookmarks)) {
+    throw new Error("备份格式不正确：bookmarks 不是数组。");
+  }
+  if (raw.chapterWordCounts !== undefined) {
+    if (!isObj(raw.chapterWordCounts)) throw new Error("备份格式不正确：chapterWordCounts 不是对象。");
+    for (const [k, v] of Object.entries(raw.chapterWordCounts)) {
+      if (!isNum(v) || v < 0) delete raw.chapterWordCounts[k];
+      else raw.chapterWordCounts[k] = Math.floor(v);
+    }
+  }
+  if (raw.httpTtsRules !== undefined && !Array.isArray(raw.httpTtsRules)) {
+    throw new Error("备份格式不正确：httpTtsRules 不是数组。");
+  }
+  if (raw.legadoStates !== undefined && !isObj(raw.legadoStates)) {
+    throw new Error("备份格式不正确：legadoStates 不是对象。");
+  }
+  if (raw.exportedAt !== undefined && !isStr(raw.exportedAt)) raw.exportedAt = "";
   return raw as unknown as BackupFile;
 }
 
-/** 应用已校验的备份：整体替换书架/历史/设置/源。 */
+/** 应用已校验的备份：整体替换书架/历史/设置/源。
+ *  逐项应用无真事务（localStorage 没有）：中途失败时明确报已恢复/未恢复哪几项，
+ *  不能让用户以为没恢复、实际已半恢复。 */
 export function applyBackup(backup: BackupFile) {
-  replaceLocalData({
-    shelf: backup.shelf,
-    progress: backup.progress,
-    settings: backup.settings,
-    categories: backup.categories, // 旧备份无分类时保留本机现有分类
-  });
-  replaceDownloads(backup.downloads ?? {});
-  replaceStoredSources(backup.sources);
-  if (backup.sourceOrder) setSourceOrder(backup.sourceOrder);
-  else if (backup.pinnedSources) replacePinnedSources(backup.pinnedSources);
-  // 旧备份没有源库地址时保留本机现有的，不清空
-  if (backup.sourceRepos !== undefined) {
-    applySourceRepoBackup({
-      sourceRepos: backup.sourceRepos,
-      currentSourceRepo: backup.currentSourceRepo,
-      lastSourceUrl: backup.lastSourceUrl,
-    });
-  }
-  try {
-    if (backup.updateSnapshot !== undefined) {
-      localStorage.setItem(UPDATE_SNAPSHOT_KEY, JSON.stringify(backup.updateSnapshot));
+  const steps: [string, () => void][] = [
+    ["书架/历史/设置", () => replaceLocalData({
+      shelf: backup.shelf,
+      progress: backup.progress,
+      settings: backup.settings,
+      categories: backup.categories, // 旧备份无分类时保留本机现有分类
+    })],
+    ["下载记录", () => replaceDownloads(backup.downloads ?? {})],
+    ["源", () => replaceStoredSources(backup.sources)],
+    ["源顺序/源库", () => {
+      if (backup.sourceOrder) setSourceOrder(backup.sourceOrder);
+      else if (backup.pinnedSources) replacePinnedSources(backup.pinnedSources);
+      if (backup.sourceRepos !== undefined) {
+        applySourceRepoBackup({
+          sourceRepos: backup.sourceRepos,
+          currentSourceRepo: backup.currentSourceRepo,
+          lastSourceUrl: backup.lastSourceUrl,
+        });
+      }
+    }],
+    ["更新流", () => {
+      if (backup.updateSnapshot !== undefined) {
+        localStorage.setItem(UPDATE_SNAPSHOT_KEY, JSON.stringify(backup.updateSnapshot));
+      }
+      if (backup.updateFeed !== undefined) {
+        localStorage.setItem(UPDATE_FEED_KEY, JSON.stringify(backup.updateFeed));
+      }
+    }],
+  ];
+  // 旧备份没有的项保留本机现有，不清空
+  if (backup.readingStats !== undefined) steps.push(["阅读统计", () => replaceReadingStats(backup.readingStats!)]);
+  if (backup.profile !== undefined) steps.push(["账号", () => replaceProfile(backup.profile)]);
+  if (backup.bookReaderSettings !== undefined) steps.push(["每本阅读设置", () => replaceBookReaderSettings(backup.bookReaderSettings!)]);
+  if (backup.savedSearches !== undefined) steps.push(["保存搜索", () => replaceSavedSearches(backup.savedSearches!)]);
+  if (backup.aiTranslations !== undefined) steps.push(["AI 译文", () => replaceAiTranslations(backup.aiTranslations!)]);
+  if (backup.localSeries !== undefined) steps.push(["本地系列", () => replaceLocalSeries(backup.localSeries)]);
+  if (backup.bookmarks !== undefined) steps.push(["书签", () => replaceBookmarks(backup.bookmarks!)]);
+  if (backup.chapterWordCounts !== undefined) steps.push(["章节字数", () => {
+    for (const k of Object.keys(wordCounts)) delete wordCounts[k]; // 整体替换，不合并复活
+    Object.assign(wordCounts, backup.chapterWordCounts);
+  }]);
+  if (backup.replaceRules !== undefined) steps.push(["替换规则", () => {
+    replaceAllRules(JSON.stringify(backup.replaceRules)); // 整体替换，不是追加
+  }]);
+  if (backup.httpTtsRules !== undefined) steps.push(["朗读引擎", () => replaceHttpTtsRules(backup.httpTtsRules!)]);
+  if (backup.legadoStates !== undefined) steps.push(["书源登录态", () => replaceLegadoStates(backup.legadoStates!)]);
+  const done: string[] = [];
+  for (const [name, fn] of steps) {
+    try {
+      fn();
+      done.push(name);
+    } catch (e) {
+      reloadUpdateState();
+      bumpSources();
+      const rest = steps.slice(done.length).map(([n]) => n).join("、");
+      throw new Error(
+        `恢复中断：已恢复「${done.join("、") || "无"}」，未恢复「${rest}」。` +
+        `原因：${e instanceof Error ? e.message : String(e)}。清理存储后可重新恢复整份备份。`);
     }
-    if (backup.updateFeed !== undefined) {
-      localStorage.setItem(UPDATE_FEED_KEY, JSON.stringify(backup.updateFeed));
-    }
-  } catch {
-    /* 快照/更新流恢复失败不影响主体数据 */
   }
-  // 旧备份没有统计时保留本机现有统计，不清空
-  if (backup.readingStats !== undefined) replaceReadingStats(backup.readingStats);
-  if (backup.profile !== undefined) replaceProfile(backup.profile);
-  // 旧备份没有每本独立设置时保留本机现有的，不清空
-  if (backup.bookReaderSettings !== undefined) {
-    replaceBookReaderSettings(backup.bookReaderSettings);
-  }
-  // 旧备份没有保存搜索时保留本机现有的，不清空
-  if (backup.savedSearches !== undefined) {
-    replaceSavedSearches(backup.savedSearches);
-  }
-  // 旧备份没有 AI 译文缓存时保留本机现有的，不清空（Key 本就不在备份里）
-  if (backup.aiTranslations !== undefined) {
-    replaceAiTranslations(backup.aiTranslations);
-  }
-  // 旧备份没有本地系列时保留本机现有的，不清空
-  if (backup.localSeries !== undefined) replaceLocalSeries(backup.localSeries);
-  if (backup.bookmarks !== undefined) replaceBookmarks(backup.bookmarks);
-  if (backup.chapterWordCounts && typeof backup.chapterWordCounts === "object") {
-    for (const [k, v] of Object.entries(backup.chapterWordCounts)) if (typeof v === "number") wordCounts[k] = v;
-  }
-  if (backup.replaceRules !== undefined) {
-    try { importRules(JSON.stringify(backup.replaceRules)); } catch { /* 规则格式不对不影响主体恢复 */ }
-  }
-  if (backup.httpTtsRules !== undefined) replaceHttpTtsRules(backup.httpTtsRules);
   reloadUpdateState();
   bumpSources();
 }

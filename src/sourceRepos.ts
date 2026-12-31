@@ -33,13 +33,20 @@ function loadState(): SourceRepoState {
       return cache;
     }
     const parsed = JSON.parse(raw) as Partial<SourceRepoState>;
+    const seenUrl = new Set<string>();
     const repos = (Array.isArray(parsed.repos) ? parsed.repos : [])
       .filter((r): r is SavedSourceRepo => !!r && typeof r.url === "string" && !!r.url.trim())
       .map((r) => ({
         url: r.url.trim(),
-        entries: Array.isArray(r.entries) ? r.entries : undefined,
+        // 缓存条目逐条验形状：null/缺 name 的坏条目会让仓库页渲染崩
+        entries: Array.isArray(r.entries)
+          ? r.entries.filter((e) => !!e && typeof e === "object"
+              && typeof e.name === "string" && !!e.name.trim())
+              .map((e) => ({ ...e, version: e.version == null ? undefined : String(e.version) }))
+          : undefined,
         updatedAt: typeof r.updatedAt === "number" ? r.updatedAt : undefined,
-      }));
+      }))
+      .filter((r) => (seenUrl.has(r.url) ? false : (seenUrl.add(r.url), true)));
     const currentUrl =
       typeof parsed.currentUrl === "string" && repos.some((r) => r.url === parsed.currentUrl)
         ? parsed.currentUrl

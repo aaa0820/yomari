@@ -1076,6 +1076,7 @@ function readSet(): Set<string> {
   } catch { return new Set(); }
 }
 function markChapterRead(id: string) {
+  if (settings.incognito) return; // 无痕不记已读
   try {
     const all = JSON.parse(localStorage.getItem(READ_KEY) ?? "{}") as Record<string, string[]>;
     const key = `${props.sourceId}:${props.mangaId}`;
@@ -2175,7 +2176,7 @@ onBeforeUnmount(() => {
 
 <template>
   <div class="reader" :class="[`reader-bg-${eff.readerBg}`, { 'reader-immersive': eff.immersiveMode, 'reader-is-swiping': swipeDragging }]" :style="readerStyle">
-    <div class="reader-bar top" :class="{ 'hidden-top': !barsVisible }">
+    <div class="reader-bar top" :class="{ 'hidden-top': !barsVisible }" :inert="!barsVisible" :aria-hidden="!barsVisible">
       <button class="reader-round-btn" aria-label="返回" @click="emit('back')">
         <Icon name="back" :size="22" />
       </button>
@@ -2218,6 +2219,7 @@ onBeforeUnmount(() => {
     </div>
     <div v-else-if="error" class="reader-state">
       <p>这一话加载失败：{{ error }}</p>
+      <button class="btn-tonal" @click="emit('back')">返回</button>
       <button class="btn-tonal" @click="load(activeChapter)">重试</button>
       <button
         v-if="props.sourceId !== LOCAL_SOURCE_ID"
@@ -2230,6 +2232,7 @@ onBeforeUnmount(() => {
 
     <div v-else-if="!pageUrls.length" class="reader-state">
       <p>这一话没有页面图片（源返回了空列表，可能需登录、章节已下架或源站限流）</p>
+      <button class="btn-tonal" @click="emit('back')">返回</button>
       <button class="btn-tonal" @click="load(activeChapter)">重试</button>
       <button
         v-if="props.sourceId !== LOCAL_SOURCE_ID"
@@ -2413,7 +2416,7 @@ onBeforeUnmount(() => {
         </template>
       </div>
 
-      <div class="reader-bar bottom" :class="{ 'hidden-bottom': !barsVisible }">
+      <div class="reader-bar bottom" :class="{ 'hidden-bottom': !barsVisible }" :inert="!barsVisible" :aria-hidden="!barsVisible">
         <div class="reader-progress-row">
           <button
             class="reader-round-btn reader-chapter-btn"

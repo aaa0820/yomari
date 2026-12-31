@@ -15,26 +15,82 @@ const PROGRESS_KEY = "manga-reader:progress";
 const CATEGORIES_KEY = "manga-reader:categories";
 
 function load<T>(key: string, fallback: T): T {
+  let raw: string | null = null;
   try {
-    const raw = localStorage.getItem(key);
+    raw = localStorage.getItem(key);
     return raw ? (JSON.parse(raw) as T) : fallback;
   } catch {
+    // 损坏数据隔离备份，避免回退空数据后被下一次保存覆盖、再也抢救不回
+    try {
+      if (raw && !localStorage.getItem(key + ":corrupt-backup")) {
+        localStorage.setItem(key + ":corrupt-backup", raw);
+      }
+    } catch { /* 隔离失败不挡启动 */ }
     return fallback;
   }
 }
 
-function save(key: string, value: unknown) {
+let lastStorageWarnAt = 0;
+function save(key: string, value: unknown): boolean {
   try {
     localStorage.setItem(key, JSON.stringify(value));
+    return true;
   } catch {
-    // 存储满/隐私模式等情况下静默失败，不阻塞阅读
+    // 存储满不能静默假装保存成功（删了又复活/加了重启没）：节流弹提示
+    const now = Date.now();
+    if (now - lastStorageWarnAt > 15000) {
+      lastStorageWarnAt = now;
+      try { window.dispatchEvent(new CustomEvent("yomari:storage-full")); } catch { /* 非浏览器环境 */ }
+    }
+    return false;
   }
 }
 
+/* 形状净化：JSON 能解析但形状不对（手改/旧备份/写入截断）时逐条过滤，
+   不能让 shelf 变成对象后 .map/.find 启动即崩、误报数据全没 */
+function sanitizeShelf(raw: unknown): ShelfItem[] {
+  if (!Array.isArray(raw)) return [];
+  const seen = new Set<string>();
+  return raw.filter((i): i is ShelfItem => {
+    if (!i || typeof i !== "object") return false;
+    const it = i as ShelfItem;
+    if (typeof it.sourceId !== "string" || typeof it.mangaId !== "string"
+      || typeof it.title !== "string") return false;
+    const k = `${it.sourceId}:${it.mangaId}`;
+    if (seen.has(k)) return false;
+    seen.add(k);
+    if (typeof it.addedAt !== "number" || !Number.isFinite(it.addedAt)) it.addedAt = 0;
+    if (!Array.isArray(it.categoryIds)) delete it.categoryIds;
+    return true;
+  });
+}
+function sanitizeProgress(raw: unknown): Record<string, ReadingProgress> {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return {};
+  const out: Record<string, ReadingProgress> = {};
+  for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
+    if (!v || typeof v !== "object") continue;
+    const p = v as ReadingProgress;
+    if (typeof p.sourceId !== "string" || typeof p.mangaId !== "string"
+      || typeof p.chapterId !== "string") continue;
+    p.chapterTitle = typeof p.chapterTitle === "string" ? p.chapterTitle : "";
+    p.pageIndex = Number.isFinite(p.pageIndex) ? Math.max(0, Math.floor(p.pageIndex)) : 0;
+    p.updatedAt = Number.isFinite(p.updatedAt) ? p.updatedAt : 0;
+    out[k] = p;
+  }
+  return out;
+}
+function sanitizeCategories(raw: unknown): ShelfCategory[] {
+  if (!Array.isArray(raw)) return [];
+  return raw.filter((c): c is ShelfCategory =>
+    !!c && typeof c === "object"
+    && typeof (c as ShelfCategory).id === "string"
+    && typeof (c as ShelfCategory).name === "string");
+}
+
 export const store = reactive({
-  shelf: load<ShelfItem[]>(SHELF_KEY, []),
-  progress: load<Record<string, ReadingProgress>>(PROGRESS_KEY, {}),
-  categories: load<ShelfCategory[]>(CATEGORIES_KEY, []),
+  shelf: sanitizeShelf(load<unknown>(SHELF_KEY, [])),
+  progress: sanitizeProgress(load<unknown>(PROGRESS_KEY, {})),
+  categories: sanitizeCategories(load<unknown>(CATEGORIES_KEY, [])),
 });
 
 /* ---------- 书架分类 ---------- */
@@ -674,10 +730,10 @@ export function replaceLocalData(data: {
   settings: Partial<AppSettings>;
   categories?: ShelfCategory[];
 }) {
-  store.shelf = data.shelf;
-  store.progress = data.progress;
+  store.shelf = sanitizeShelf(data.shelf);
+  store.progress = sanitizeProgress(data.progress);
   if (data.categories) {
-    store.categories = data.categories;
+    store.categories = sanitizeCategories(data.categories);
     save(CATEGORIES_KEY, store.categories);
   }
   Object.assign(settings, sanitizeSettings(data.settings));

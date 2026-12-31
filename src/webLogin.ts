@@ -5,8 +5,8 @@ import {
   parseLegadoJson, setLegadoWebCookies,
 } from "./sources/legado";
 import {
-  clearJsWebCookies, jsHasWebCookies, jsWebLoginInfo, setJsWebCookies,
-  type StoredSource,
+  clearJsWebCookies, jsHasWebCookies, jsWebLoginInfo, loadStoredSources,
+  setJsWebCookies, type StoredSource,
 } from "./sources/venera";
 
 /**
@@ -33,6 +33,13 @@ export function webLoginTarget(stored: StoredSource): WebLoginTarget | null {
     return json ? legadoWebLoginInfo(json) : null;
   }
   return jsWebLoginInfo(stored);
+}
+
+/** 按全局源 id（venera:<key>）找已存源，详情/阅读失败页给登录入口用 */
+export function storedSourceForId(sourceId: string): StoredSource | null {
+  if (!sourceId.startsWith("venera:")) return null;
+  const key = sourceId.slice("venera:".length);
+  return loadStoredSources().find((x) => x.key === key) ?? null;
 }
 
 /** 该源是否已存有登录/验证 cookie */
